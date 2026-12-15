@@ -5,6 +5,7 @@ from fractions import Fraction
 from .barline_grid import spatial_reference
 from .contracts import exact_ms, ratio, read_ratio
 from .decode import KINDS, lanes
+from .draft_color_taps import confirm_color_taps
 from .draft_hold_rivals import reject_interior_rivals, rival_requests
 from .draft_hold_shape import confirm_holds, hold_request
 from .draft_neighbor_taps import confirm_neighbors
@@ -16,7 +17,7 @@ from .relative_beats import project_relative_beats
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .window import HOLD_REASON
 
-VERSION = 'screen-coordinate-draft-18'
+VERSION = 'screen-coordinate-draft-19'
 
 
 def apply_start_grid(note):
@@ -240,6 +241,8 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
         reject_interior_rivals(notes, alternatives, rivals, observations, shapes, error,
                                movement.manifest['key']['parameters'])
         confirm_neighbors(notes, shape_requests, neighbor_requests, observations, shapes, barlines, scale, error)
+        placements = confirm_color_taps(notes, placements, shape_requests, neighbor_requests, observations, shapes,
+                                        barlines, scale, error, movement.manifest['key']['parameters'])
     return {'algorithm_version': VERSION, 'notes': notes, 'alternatives': alternatives,
             **({'tap_placements': placements} if placements else {}),
             'default_start_reference': 'template_bottom',

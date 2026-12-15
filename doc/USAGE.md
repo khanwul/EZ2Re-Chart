@@ -33,6 +33,8 @@ The first identified barline marks beat zero. The draft reads measure lengths fr
 
 A tap can also be checked through a chain of overlapping tap tracks that reaches a numbered line. The draft uses visible edges along the path and requires one start at a common scroll scale.
 
+If a group of taps has no clear path to a numbered line, the draft can compare the colors of the beat indicator with earlier and later numbered lines. The visible tap spacing and both halves of each track must support a single joint placement. If two placements still fit, the draft keeps the group open. To use the color check on a recording with an older observation cache, run `extract` again. You can still run `reconstruct` with that cache.
+
 When two holds share an end, the draft can rule out a weak response inside a continuous body. It checks where the disputed edge should move alongside visible edges in other lanes. If any competing edge remains plausible, the whole choice stays open. The original candidates and the measurements for a rejected choice remain in the selected hold's evidence in `draft.json`.
 
 ## Review the draft
