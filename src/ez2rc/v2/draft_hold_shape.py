@@ -102,6 +102,13 @@ def _joined_sweeps(head, limited, tail, spans, times, speed, slack):
                 sweeps=[{'screen_row': p['screen_row'], 'body_frames': p['body_frames']} for p in proofs])
 
 
+def timed_hold(note):
+    start, end = note['evidence']['start'], note['evidence']['end']
+    return (note['start_beat'] is not None and note['end_beat'] is not None
+            and len(start.get('candidate_ticks', ())) == 1 and end.get('beat_range')
+            and read_ratio(end['beat_range']['lower']) > read_ratio(note['start_beat']))
+
+
 def confirm_holds(notes, requests, observations, shapes, error, motion):
     targets = {n['id']: n for n in notes if 'pixel_ambiguous' in n['issues'] and n['id'] in requests}
     if not targets:
@@ -173,11 +180,10 @@ def confirm_holds(notes, requests, observations, shapes, error, motion):
             continue
         note['evidence']['hold_shape'] = proof
         if not requests[cid][1]:
+            proof['head_bottom_rows'] = [next(iter(head[f])) - profile['lanes'][lane]['roi'][1]
+                                         for f in proof['head_frames']]
             continue
-        start, end = note['evidence']['start'], note['evidence']['end']
-        if (note['start_beat'] is None or note['end_beat'] is None
-                or len(start.get('candidate_ticks', ())) != 1 or not end.get('beat_range')
-                or read_ratio(end['beat_range']['lower']) <= read_ratio(note['start_beat'])):
+        if not timed_hold(note):
             continue
         note['issues'].remove('pixel_ambiguous')
         if not note['issues']:

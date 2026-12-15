@@ -5,6 +5,7 @@ from fractions import Fraction
 from .barline_grid import spatial_reference
 from .contracts import exact_ms, ratio, read_ratio
 from .decode import KINDS, lanes
+from .draft_hold_rivals import reject_interior_rivals, rival_requests
 from .draft_hold_shape import confirm_holds, hold_request
 from .draft_neighbor_taps import confirm_neighbors
 from .draft_phase import recover_positions
@@ -15,7 +16,7 @@ from .relative_beats import project_relative_beats
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .window import HOLD_REASON
 
-VERSION = 'screen-coordinate-draft-17'
+VERSION = 'screen-coordinate-draft-18'
 
 
 def apply_start_grid(note):
@@ -110,8 +111,10 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
     requests, candidates, endpoint_data = defaultdict(list), [], {}
     coordinate_ids = {}
     shape_requests, hold_requests, neighbor_requests = {}, {}, {}
+    rivals = {}
     for lane in lanes(decoded):
         eps = {e['id']: e for e in lane['endpoints']}
+        rivals.update(rival_requests(lane, eps))
         events = {cid: e for e in lane['events'] for cid in e['candidate_ids']}
         for candidate in lane['candidates']:
             if not candidate['competitive']:
@@ -234,6 +237,8 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
                                        placement_scale=tuple(map(read_ratio, start_grid.get('scale_px_per_beat', ()))))
         confirm_taps(notes, shape_requests, observations, shapes, barlines, scale, error)
         confirm_holds(notes, hold_requests, observations, shapes, error, movement.manifest['key']['parameters'])
+        reject_interior_rivals(notes, alternatives, rivals, observations, shapes, error,
+                               movement.manifest['key']['parameters'])
         confirm_neighbors(notes, shape_requests, neighbor_requests, observations, shapes, barlines, scale, error)
     return {'algorithm_version': VERSION, 'notes': notes, 'alternatives': alternatives,
             **({'tap_placements': placements} if placements else {}),

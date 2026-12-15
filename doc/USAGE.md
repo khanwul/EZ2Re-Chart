@@ -33,6 +33,8 @@ The first identified barline marks beat zero. The draft reads measure lengths fr
 
 A tap can also be checked through a chain of overlapping tap tracks that reaches a numbered line. The draft uses visible edges along the path and requires one start at a common scroll scale.
 
+When two holds share an end, the draft can rule out a weak response inside a continuous body. It checks where the disputed edge should move alongside visible edges in other lanes. If any competing edge remains plausible, the whole choice stays open. The original candidates and the measurements for a rejected choice remain in the selected hold's evidence in `draft.json`.
+
 ## Review the draft
 
 Open `chart.png` in the result directory. Read each column **from bottom to top**, then move right. Short bars are taps, and vertical strips are holds. Read the start beat at the bottom edge of either shape and the end of a hold at its top edge. Brighter grid lines mark measures. Columns continue through the last observed measure line, including rests after the final note.
