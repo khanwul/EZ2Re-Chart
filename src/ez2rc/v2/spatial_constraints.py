@@ -9,6 +9,16 @@ from fractions import Fraction
 from .contracts import exact_ms
 
 
+def intersect_scale(scale, lower, upper, delta):
+    if lower > upper:
+        return None
+    if delta == 0:
+        return scale if lower <= 0 <= upper else None
+    a, b = sorted((lower / delta, upper / delta))
+    lo, hi = max(scale[0], a), min(scale[1], b)
+    return (lo, hi) if lo <= hi else None
+
+
 def essential_constraints(rows):
     """Retain exact envelope supports, not a sampled approximation.
 

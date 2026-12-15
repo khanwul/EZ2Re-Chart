@@ -3,6 +3,7 @@ from collections import defaultdict
 from fractions import Fraction
 from math import ceil, floor
 
+from .barline_pulse import pulse_bracket
 from .contracts import ratio, read_ratio
 from .difference_constraints import ConstraintConflict, DifferenceGraph
 from .spatial_constraints import ConstantSpacingMap
@@ -65,9 +66,12 @@ def spatial_crossings(tracks, assignments, unplaced, steps, scroll=None):
         if len(domain) == 1:
             placements[identity] = domain[0]
     # Marginal singletons still have to fit together at the same scale.
-    if placements and ConstantSpacingMap(graph, known | placements, ()).status != 'conditional':
-        return {}, {'status': 'joint_position_conflict', 'crossings': candidates}
+    if placements:
+        joint = ConstantSpacingMap(graph, known | placements, ())
+        if joint.status != 'conditional':
+            return {}, {'status': 'joint_position_conflict', 'crossings': candidates}
     return placements, {'status': 'conditional', 'crossings': candidates,
+                        'joint_scale_px_per_beat': list(map(ratio, joint.scale if placements else model.scale)),
                         'scale_px_per_beat': list(map(ratio, model.scale))}
 
 
@@ -86,6 +90,11 @@ def row_crossings(rows, times):
     return crossings
 
 
+def _clock_conflicts(left, right, elapsed):
+    return sorted(y for y in left.keys() & right.keys()
+                  if max(left[y][0]+elapsed, right[y][0]) > min(left[y][1]+elapsed, right[y][1]))
+
+
 def clock_bracket(target, left, right, beats, period, center):
     """Intersect local crossing clocks over the full observed sweep.
 
@@ -99,8 +108,7 @@ def clock_bracket(target, left, right, beats, period, center):
         return None
     start, stop = beats
     elapsed = (stop-start)*period
-    if any(max(left[y][0]+elapsed, right[y][0]) > min(left[y][1]+elapsed, right[y][1])
-           for y in left.keys() & right.keys()):
+    if _clock_conflicts(left, right, elapsed):
         return None
     low, high = start, stop
     for track, beat in ((left, start), (right, stop)):
@@ -115,22 +123,45 @@ def clock_bracket(target, left, right, beats, period, center):
     return None
 
 
-def recover_disconnected_crossings(markers, tracks, assignments, evidence, times, period, center):
+def recover_disconnected_crossings(markers, tracks, assignments, evidence, times, period, center, lights=None):
     labels = {a['marker_id']: read_ratio(a['beat']) for a in assignments}
     ordered = [m['id'] for m in sorted(markers, key=lambda m: m['timestamp_interval_ms'])]
     tracks = {t['id']: t['observations'] for t in tracks}
-    recovered = {}
+    recovered, pulses = {}, {}
+    scale = tuple(map(read_ratio, evidence.get('scale_px_per_beat', ())))
     for left, target, right in zip(ordered, ordered[1:], ordered[2:]):
         data = evidence.get('crossings', {}).get(target, {})
         disconnected = (evidence['status'] == 'conditional' and data.get('reason') == 'disconnected_line_motion'
                         or evidence['status'] == 'unavailable' and evidence.get('no_measured_scale'))
         if not disconnected or target in labels or left not in labels or right not in labels:
             continue
-        result = clock_bracket(*(row_crossings(tracks[k], times) for k in (target, left, right)),
-                               (labels[left], labels[right]), period, center)
+        rows = [tracks[k] for k in (left, target, right)]
+        a, b, c = (row_crossings(track, times) for track in rows)
+        beats = labels[left], labels[right]
+        result = clock_bracket(b, a, c, beats, period, center)
         if result:
             beat, support = result
             recovered[target] = beat
             data = evidence.setdefault('crossings', {}).setdefault(target, {})
             data['local_crossing_clock'] = dict(support, beat=ratio(beat), anchors=[left, right])
+        elif lights and scale:
+            # If even the two known lines disagree, the row clock cannot
+            # resolve the crossing. Keep the contradiction in the evidence.
+            conflicts = _clock_conflicts(a, c, (beats[1]-beats[0])*period)
+            if conflicts:
+                data['conflicting_anchor_rows'] = conflicts
+                result = pulse_bracket(rows, beats, period, center, times, lights, scale)
+                if result:
+                    beat, support = result
+                    pulses[target] = beat
+                    data['indicator_pulse'] = dict(support, beat=ratio(beat), anchors=[left, right])
+    if pulses:
+        # Test compatibility only after solving each line independently.
+        fits = [tuple(map(read_ratio, evidence.get('joint_scale_px_per_beat', evidence['scale_px_per_beat'])))]
+        fits.extend(tuple(map(read_ratio, evidence['crossings'][k]['indicator_pulse']['scale_px_per_beat']))
+                    for k in pulses)
+        if max(lo for lo, _ in fits) <= min(hi for _, hi in fits):
+            recovered.update(pulses)
+        else:
+            evidence['pulse_scale_conflict'] = True
     return recovered

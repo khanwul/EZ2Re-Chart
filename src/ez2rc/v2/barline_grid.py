@@ -15,7 +15,7 @@ from .motion import STATUS, timeline
 from .reference import phase_candidates
 
 VERSION = 'first-barline-grid-3'
-OBSERVED_METER_VERSION = 'observed-barline-beats-4'
+OBSERVED_METER_VERSION = 'observed-barline-beats-5'
 
 
 def reconcile_cycles(hypotheses, marker_ids, measure):
@@ -253,10 +253,13 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
     top, bottom = profile['lanes'][0]['roi'][1],int(profile['effect_top'])
     center, width = (top+bottom)/2,parameters['barline_max_thickness']
     previous, previous_frame, first_detection = [],None,None
+    lights = {}
     offset = 0
     supported = (STATUS['observed'], STATUS['repeated'])
     for chunk in observations.chunks():
         stop = offset + len(chunk['frame_id'])
+        if observed_meter and 'beat_brightness' in chunk:
+            lights.update(zip(map(int, chunk['frame_id']), map(float, chunk['beat_brightness'])))
         if not np.array_equal(chunk['frame_id'], frame_ids[offset:stop]):
             raise ValueError('barline frame coverage differs from motion')
         if not np.array_equal(chunk['timestamp_ms'], clock['timestamp_ms'][offset:stop]):
@@ -332,7 +335,7 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
                 result['tracks'], assignments, unplaced, measured_steps(movement),
                 dict(zip(map(int, frame_ids), map(float, clock['scroll_px']))))
             clock_beats = recover_disconnected_crossings(markers, result['tracks'], assignments,
-                                                        result['line_spacing'], times_by_frame, period, center)
+                                                        result['line_spacing'], times_by_frame, period, center, lights)
             positions = {a['marker_id']: read_ratio(a['beat']) for a in assignments} | recovered | clock_beats
             ordered = sorted(markers, key=lambda m: m['timestamp_interval_ms'])
             beats = [positions[m['id']] for m in ordered if m['id'] in positions]
@@ -342,7 +345,8 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
                     if row['marker_id'] in recovered:
                         row['basis'] = 'measured_line_spacing'
                     elif row['marker_id'] in clock_beats:
-                        row['basis'] = 'local_crossing_clock'
+                        support = result['line_spacing']['crossings'][row['marker_id']]
+                        row['basis'] = 'indicator_pulse' if 'indicator_pulse' in support else 'local_crossing_clock'
             else:
                 result['line_spacing']['status'] = 'crossing_order_conflict'
         phase = None
@@ -376,9 +380,9 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
 
 
 def independent_assignments(hypothesis):
-    # A line placed by the motion graph is a draft boundary. Feeding it back
-    # as an independent note anchor would reuse the same motion evidence.
-    return [r for r in hypothesis['assignments'] if r.get('basis') not in ('measured_line_spacing', 'local_crossing_clock')]
+    # Recovered draft boundaries must never feed back as independent anchors.
+    recovered = ('measured_line_spacing', 'local_crossing_clock', 'indicator_pulse')
+    return [r for r in hypothesis['assignments'] if r.get('basis') not in recovered]
 
 
 def spatial_reference(result, calibration):

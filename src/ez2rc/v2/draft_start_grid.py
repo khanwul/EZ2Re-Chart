@@ -3,16 +3,7 @@ from fractions import Fraction
 
 from .contracts import ratio, read_ratio
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
-
-
-def intersect_scale(scale, lower, upper, delta):
-    if lower > upper:
-        return None
-    if delta == 0:
-        return scale if lower <= 0 <= upper else None
-    a, b = sorted((lower / delta, upper / delta))
-    lo, hi = max(scale[0], a), min(scale[1], b)
-    return (lo, hi) if lo <= hi else None
+from .spatial_constraints import intersect_scale
 
 
 def _relations(graph, node, fixed):
