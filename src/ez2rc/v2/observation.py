@@ -14,7 +14,8 @@ from .capture import VideoReader, VERSION as CAPTURE_VERSION, decoder_parameters
 from .config import AlgorithmConfig, Profile, SongConfig, read_position_calibration
 from .storage import Cache, CacheError, CacheWriter, canonical, digest, file_hash, stage_key
 
-VERSION = "visual-observations-3"
+VERSION = "visual-observations-4"
+GREEN_ONLY_VERSION = "visual-observations-3"
 KINDS = ("tap", "head", "tail")
 
 
@@ -175,6 +176,7 @@ def observe_frame(frame, profile, algo, offset):
         if end - start <= algo.barline_max_thickness:
             barlines.append((frame.stamp.frame_id, profile.lanes[0].roi[1] + (start + end - 1) / 2,
                              float(common[start:end].mean())))
+    beat = crop(frame.bgr, profile.beat_roi, offset).mean(axis=(0, 1))
     return {
         "projection": projections.astype(np.float16),
         "edge": np.asarray(edges, dtype=np.float16),
@@ -183,7 +185,8 @@ def observe_frame(frame, profile, algo, offset):
         "positions": np.asarray(positions, dtype=np.float32).reshape(-1, 3, 2),
         "flags": np.asarray(flags, dtype=np.uint8).reshape(-1, 3),
         "barlines": np.asarray(barlines, dtype=np.float64).reshape(-1, 3),
-        "beat_brightness": float(crop(frame.bgr, profile.beat_roi, offset)[:, :, 1].mean()),
+        "beat_brightness": float(beat[1]),
+        "beat_bgr": beat.astype(np.float32),
         "signature": signature.digest(),
     }
 
@@ -263,7 +266,7 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
             capture_writer.append(**timeline)
             arrays = {k: np.concatenate([o[k] for _, o, _ in buffer]) for k in (
                 "candidate_index", "scores", "positions", "flags", "barlines")}
-            arrays.update({k: np.stack([o[k] for _, o, _ in buffer]) for k in ("projection", "edge")})
+            arrays.update({k: np.stack([o[k] for _, o, _ in buffer]) for k in ("projection", "edge", "beat_bgr")})
             arrays.update(timeline)
             arrays["beat_brightness"] = np.array([o["beat_brightness"] for _, o, _ in buffer], np.float32)
             arrays["repeat_candidate_group"] = np.array([g for _, _, g in buffer], np.int64)
@@ -364,7 +367,7 @@ def template_shapes(parameters):
 
 def _validate_observation_metadata(key, metadata):
     from .window import validate_window
-    if key["stage"] != "observation" or key["algorithm_version"] != VERSION:
+    if key["stage"] != "observation" or key["algorithm_version"] not in (VERSION, GREEN_ONLY_VERSION):
         raise CacheError("unsupported observation algorithm version")
     window = key['parameters'].get('analysis_window')
     if window != metadata.get('analysis_window'):
@@ -432,6 +435,15 @@ def _open_observations(path: Path) -> Cache:
                 or np.any(chunk["repeat_candidate_group"] < 0)
                 or any(not np.isfinite(chunk[name]).all() for name in ("projection", "edge", "beat_brightness", "barlines"))):
             raise CacheError("invalid observation signals")
+        if manifest["key"]["algorithm_version"] == GREEN_ONLY_VERSION:
+            if "beat_bgr" in chunk:
+                raise CacheError("unexpected beat color in legacy observations")
+        else:
+            color = chunk.get("beat_bgr")
+            if (color is None or color.shape != (n, 3) or color.dtype != np.float32
+                    or not np.all((0 <= color) & (color <= 255))
+                    or not np.array_equal(color[:, 1], chunk["beat_brightness"])):
+                raise CacheError("invalid beat color measurements")
         previous_id, previous_ms = int(ids[-1]), float(timestamps[-1])
         count += n
         candidates_count += m
