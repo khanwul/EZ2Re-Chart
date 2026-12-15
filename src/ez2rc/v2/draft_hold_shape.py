@@ -22,6 +22,10 @@ def hold_request(candidate, event, endpoints):
         return None
     single = (event['candidate_ids'] == [candidate['id']] and 'motion_alternatives' in event['review_causes']
               and not set(event['review_causes']) - {'motion_alternatives', 'search_window_boundary'})
+    if single:
+        for oid in endpoints[candidate['start']]['search_boundary_observation_ids']:
+            frame, lane, seed = (int(v[1:]) for v in oid.split(':'))
+            edges[frame, lane, seed, 1] = 'limited_head'
     return edges, single
 
 
@@ -64,6 +68,40 @@ def joined_body(head, tail, spans, center, speed, slack):
             'screen_row': center}
 
 
+def _joined_sweeps(head, limited, tail, spans, times, speed, slack):
+    """Check an isolated search limit with the actual end of the bright body.
+
+    Never synthesize a missing edge. A search-limited match can only identify
+    an exposed boundary between two unrestricted observations of that head.
+    """
+    if len(head) < 8 or any(len(ys) != 1 for ys in head.values()):
+        return None
+    gaps = sorted(set(range(min(head), max(head)+1)) - head.keys())
+    if not gaps or any(f-1 not in head or f+1 not in head or len(limited.get(f, ())) != 1 for f in gaps):
+        return None
+    full = head | {f: limited[f] for f in gaps}
+    for f in range(min(full), max(full)):
+        delta = next(iter(full[f+1])) - next(iter(full[f]))
+        elapsed = times[f+1] - times[f]
+        if elapsed <= 0 or not 0 < delta <= speed*elapsed + slack:
+            return None
+    proofs = []
+    common = {}
+    for y, rows in spans.items():
+        proof = joined_body(full, tail, rows, y, speed, slack)
+        if not proof or proofs and proof['tail_frames'] != proofs[0]['tail_frames']:
+            return None
+        first, last = proof['body_frames']
+        for f in range(first, last+1):
+            if common.setdefault(f, rows[f]) != rows[f]:
+                return None
+        proofs.append(proof)
+    if len(proofs) != 3 or max(p['body_frames'][0] for p in proofs) > min(p['body_frames'][1] for p in proofs):
+        return None
+    return dict(proofs[1], limited_head_frames=gaps,
+                sweeps=[{'screen_row': p['screen_row'], 'body_frames': p['body_frames']} for p in proofs])
+
+
 def confirm_holds(notes, requests, observations, shapes, error, motion):
     targets = {n['id']: n for n in notes if 'pixel_ambiguous' in n['issues'] and n['id'] in requests}
     if not targets:
@@ -71,8 +109,13 @@ def confirm_holds(notes, requests, observations, shapes, error, motion):
     profile = observations.manifest['metadata']['profile']
     threshold = observations.manifest['key']['parameters']['algorithm']['brightness_threshold']
     wanted, spans, edges = defaultdict(list), defaultdict(dict), defaultdict(lambda: defaultdict(set))
-    windows = defaultdict(set)
+    windows, times = defaultdict(set), {}
+    heights = {}
     for cid, note in targets.items():
+        lane = note['lane']
+        top = profile['lanes'][lane]['roi'][1]
+        extent = int(profile['effect_top']) - top
+        heights[lane] = (top + extent//3, top + extent//2, top + 2*extent//3)
         keys, _ = requests[cid]
         for key, side in keys.items():
             wanted[key].append((cid, side))
@@ -84,13 +127,14 @@ def confirm_holds(notes, requests, observations, shapes, error, motion):
         for j, frame in enumerate(chunk['frame_id']):
             for lane in windows.get(frame, ()):
                 top = profile['lanes'][lane]['roi'][1]
-                center = (top + int(profile['effect_top'])) // 2
+                times[int(frame)] = float(chunk['timestamp_ms'][j])
                 field = chunk['projection'][j, lane, :int(profile['effect_top'])-top]
                 bands = [(int(a)+top, int(b)-1+top) for a,b in runs(field >= threshold)]
                 fields[frame, lane] = field, bands
                 for a, b in bands:
-                    if a <= center <= b:
-                        spans[lane][int(frame)] = a, b, float(chunk['timestamp_ms'][j])
+                    for y in heights[lane]:
+                        if a <= y <= b:
+                            spans[lane, y][int(frame)] = a, b, times[int(frame)]
         if not fields:
             continue
         for j, (frame, lane, seed) in enumerate(chunk['candidate_index']):
@@ -118,9 +162,13 @@ def confirm_holds(notes, requests, observations, shapes, error, motion):
                             edges[cid, side][int(frame)].add(edge)
     for cid, note in targets.items():
         lane = note['lane']
-        center = (profile['lanes'][lane]['roi'][1] + int(profile['effect_top'])) // 2
-        proof = joined_body(edges[cid, 'start'], edges[cid, 'end'], spans[lane], center,
-                            motion['max_speed_px_per_ms'], motion['displacement_slack_px'])
+        center = heights[lane][1]
+        speed, slack = motion['max_speed_px_per_ms'], motion['displacement_slack_px']
+        head, tail = edges[cid, 'start'], edges[cid, 'end']
+        proof = joined_body(head, tail, spans[lane, center], center, speed, slack)
+        if not proof and requests[cid][1] and edges[cid, 'limited_head']:
+            proof = _joined_sweeps(head, edges[cid, 'limited_head'], tail,
+                                   {y: spans[lane, y] for y in heights[lane]}, times, speed, slack)
         if not proof:
             continue
         note['evidence']['hold_shape'] = proof
