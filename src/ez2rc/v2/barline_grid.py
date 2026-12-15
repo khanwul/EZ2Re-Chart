@@ -9,13 +9,14 @@ import math
 
 import numpy as np
 
+from .barline_occlusion import covered_crossings
 from .barline_spacing import measured_steps, recover_disconnected_crossings, spatial_crossings
 from .contracts import decimal_bpm, exact_ms, ratio, read_ratio
 from .motion import STATUS, timeline
 from .reference import phase_candidates
 
 VERSION = 'first-barline-grid-3'
-OBSERVED_METER_VERSION = 'observed-barline-beats-5'
+OBSERVED_METER_VERSION = 'observed-barline-beats-6'
 
 
 def reconcile_cycles(hypotheses, marker_ids, measure):
@@ -173,6 +174,17 @@ def _marker_interval(marker, field):
     return map(exact_ms, marker[field])
 
 
+def _marker(identity, rows, a, b, center, times):
+    marker = {'id': identity, 'timestamp_interval_ms': [a['timestamp_ms'], b['timestamp_ms']]}
+    if times is not None:
+        marker['timestamp_interval_ms_exact'] = [ratio(times[r['frame_id']]) for r in (a, b)]
+        band = _crossing_band(rows, center, times)
+        marker['crossing_band_ms'] = [float(v) for v in band] if band else None
+        if band:
+            marker['crossing_band_ms_exact'] = [ratio(v) for v in band]
+    return marker
+
+
 def observed_barline_beats(markers, beat_ms):
     """Place each crossing relative to the first, without accumulating rounding errors."""
     markers = sorted(markers, key=lambda m: m['timestamp_interval_ms'])
@@ -245,6 +257,7 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
     motion_parameters = movement.manifest['key']['parameters']
     clock = timeline(movement)
     frame_ids = clock['frame_id']
+    times_by_frame = None
     if observed_meter:
         if capture is not None and observations.manifest['key']['parents'] != [capture.id]:
             raise ValueError('barline capture lineage mismatch')
@@ -320,13 +333,7 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
         if not crossing and track['association_conflict']: track['reasons'].append('association_conflict')
         if not track['reasons']:
             a,b = crossing[0]
-            markers.append({'id':track['id'],'timestamp_interval_ms':[a['timestamp_ms'],b['timestamp_ms']]})
-            if observed_meter:
-                markers[-1]['timestamp_interval_ms_exact'] = [ratio(times_by_frame[r['frame_id']]) for r in (a,b)]
-                band = _crossing_band(rows, center, times_by_frame)
-                markers[-1]['crossing_band_ms'] = [float(v) for v in band] if band else None
-                if band:
-                    markers[-1]['crossing_band_ms_exact'] = [ratio(v) for v in band]
+            markers.append(_marker(track['id'], rows, a, b, center, times_by_frame))
     if observed_meter:
         hypotheses, gaps, unplaced, reasons = observed_barline_beats(markers, period)
         if unplaced and hypotheses:
@@ -349,6 +356,27 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
                         row['basis'] = 'indicator_pulse' if 'indicator_pulse' in support else 'local_crossing_clock'
             else:
                 result['line_spacing']['status'] = 'crossing_order_conflict'
+        if hypotheses and gaps:
+            assignments = hypotheses[0]['assignments']
+            additions = covered_crossings(observations, movement, clock, result['tracks'], markers,
+                                          independent_assignments(hypotheses[0]), assignments,
+                                          gaps, period, times_by_frame, lights)
+            if additions:
+                positions = {a['marker_id']: read_ratio(a['beat']) for a in assignments}
+                basis = {a['marker_id']: a['basis'] for a in assignments if 'basis' in a}
+                for track in additions:
+                    rows = track['observations']
+                    a = next(r for r in reversed(rows) if r['visible_range_px'][1] < center)
+                    b = next(r for r in rows if r['visible_range_px'][0] > center)
+                    markers.append(_marker(track['id'], rows, a, b, center, times_by_frame))
+                    positions[track['id']] = read_ratio(track['exposed_strip']['beat'])
+                    basis[track['id']] = 'exposed_strip'
+                result['tracks'].extend(additions)
+                markers.sort(key=lambda m: m['timestamp_interval_ms'])
+                hypotheses, gaps, unplaced, reasons = _measure_layout(markers, positions)
+                for row in hypotheses[0]['assignments']:
+                    if row['marker_id'] in basis:
+                        row['basis'] = basis[row['marker_id']]
         phase = None
         result['uncertain_measure_spans'] = gaps
         result['unplaced_marker_ids'] = unplaced
@@ -381,7 +409,7 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
 
 def independent_assignments(hypothesis):
     # Recovered draft boundaries must never feed back as independent anchors.
-    recovered = ('measured_line_spacing', 'local_crossing_clock', 'indicator_pulse')
+    recovered = ('measured_line_spacing', 'local_crossing_clock', 'indicator_pulse', 'exposed_strip')
     return [r for r in hypothesis['assignments'] if r.get('basis') not in recovered]
 
 

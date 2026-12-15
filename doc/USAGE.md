@@ -29,6 +29,8 @@ Follow the three commands in the [quick start](../README.md#quick-start). `init`
 
 The first identified barline marks beat zero. The draft reads measure lengths from the recording, so meter changes need no extra setting. If the motion path breaks, the draft compares the line with the numbered lines on both sides. When their crossing times disagree, the draft can use the heights of all three lines at visible flashes of the beat indicator. The measurements must support a single beat position.
 
+During a chord across all lanes, a thin strip of a measure line may still show below the notes. The draft checks its brightness across the lanes against unobstructed lines in the same recording and uses the beat indicator to locate the crossing. A long gap alone cannot establish a missing line. Check the measure numbers marked `?` after an uncertain gap.
+
 `extract` prints the result directory. Keep its hidden `.ez2rc/` folder when moving the draft. To hide per-stage progress on stderr, use `--no-progress`.
 
 A tap can also be checked through a chain of overlapping tap tracks that reaches a numbered line. The draft uses visible edges along the path and requires one start at a common scroll scale.
