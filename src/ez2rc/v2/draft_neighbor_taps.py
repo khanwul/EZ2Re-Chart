@@ -7,6 +7,7 @@ from .barline_grid import _unbranched_rows, independent_assignments
 from .contracts import exact_ms, ratio, read_ratio
 from .difference_constraints import ConstraintConflict, DifferenceGraph
 from .draft_shape import isolated_bar
+from .draft_tap_paths import chain_position
 from .endpoint_ranges import closed
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .spatial_constraints import ConstantSpacingMap
@@ -90,13 +91,12 @@ def neighbor_position(target, neighbors, markers, labels, scale, error):
 def confirm_neighbors(notes, targets, neighbors, observations, shapes, barlines, scale, error):
     remaining = {n['id']: n for n in notes if n['issues'] == ['pixel_ambiguous']
                  and n['type'] == 'tap' and n['start_beat'] is not None}
+    wanted = neighbors | targets
     targets = {k: cid for k, cid in targets.items() if cid in remaining}
     if not targets or not scale or len(barlines['hypotheses']) != 1:
         return
     target_frames = {f for f, _, _ in targets}
     near = {cid for (f, _, _), cid in neighbors.items() if f in target_frames}
-    wanted = {k: cid for k, cid in neighbors.items() if cid in near}
-    wanted.update(targets)
     frames = {f for f, _, _ in wanted}
     profile = observations.manifest['metadata']['profile']
     threshold = observations.manifest['key']['parameters']['algorithm']['brightness_threshold']
@@ -121,23 +121,34 @@ def confirm_neighbors(notes, targets, neighbors, observations, shapes, barlines,
                 if row['frame_id'] in frames:
                     markers[row['frame_id']][track['id']] = tuple(map(float, row['visible_range_px']))
     lanes = {cid: lane for (_, lane, _), cid in wanted.items()}
-    segments = {cid: list(_segments(points[cid])) for cid in near}
-    for cid in set(targets.values()):
+    segments = {cid: list(_segments(rows)) for cid, rows in points.items()}
+    # The same single-candidate shape can be useful even when its motion
+    # interpretation is pending. Its assigned start is never an anchor.
+    tracks = {cid: runs[0] for cid, runs in segments.items()
+              if len(runs) == 1 and len(runs[0]) == len(points[cid]) >= 8}
+    visible = defaultdict(set)
+    for cid, rows in tracks.items():
+        for frame in rows:
+            visible[frame].add(cid)
+    nearby = {cid: segments[cid] for cid in sorted(near) if cid in segments}
+    scale, error = tuple(map(read_ratio, scale)), exact_ms(error)
+    for cid in sorted(set(targets.values())):
         note = remaining[cid]
         if read_ratio(note['evidence']['start']['offset_px']) != shapes[note['lane']]['tap'][0]-1:
             continue
-        runs = list(_segments(points[cid]))
-        if len(runs) != 1 or len(runs[0]) != len(points[cid]):
+        if cid not in tracks:
             continue
-        target = runs[0]
+        target = tracks[cid]
         # Two IDs on the same lane must denote distinct visible bars. A
         # second template response on the target cannot corroborate it.
         lane = note['lane']
         height = shapes[lane]['tap'][0]
-        other_tracks = {other: [s for s in tracks if lanes[other] != lane or
+        other_tracks = {other: [s for s in runs if lanes[other] != lane or
                                 all(abs(s[f]-target[f]) >= height for f in s.keys() & target.keys())]
-                        for other, tracks in segments.items() if other != cid}
-        result = neighbor_position(target, other_tracks, markers, labels, tuple(map(read_ratio, scale)), exact_ms(error))
+                        for other, runs in nearby.items() if other != cid}
+        result = neighbor_position(target, other_tracks, markers, labels, scale, error)
+        if result is None:
+            result = chain_position(cid, tracks, visible, lanes, shapes, markers, labels, scale, error)
         if result and result[0] == read_ratio(note['start_beat']):
-            note['evidence']['neighbor_tap'] = result[1]
+            note['evidence']['tap_paths' if 'paths' in result[1] else 'neighbor_tap'] = result[1]
             note.update(status='draft', issues=[])

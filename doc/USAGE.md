@@ -31,7 +31,7 @@ The first identified barline marks beat zero. The draft reads measure lengths fr
 
 `extract` prints the result directory. Keep its hidden `.ez2rc/` folder when moving the draft. To hide per-stage progress on stderr, use `--no-progress`.
 
-A tap can also be placed through a neighboring tap visible with a numbered line. The connected measurements must support one start at a common scroll scale.
+A tap can also be checked through a chain of overlapping tap tracks that reaches a numbered line. The draft uses visible edges along the path and requires one start at a common scroll scale.
 
 ## Review the draft
 
