@@ -14,7 +14,7 @@ from ez2rc.v2.draft import (change_note, create_draft, read_draft, save_draft, s
 from ez2rc.v2.observation import open_observations
 from ez2rc.v2.runner import execute
 from ez2rc.v2.storage import CacheWriter
-from test_v2_barline_pipeline import marked_video
+from v2_fixtures import marked_video
 
 
 def empty_draft():
@@ -142,7 +142,7 @@ class DraftTest(unittest.TestCase):
                 code, run = execute(song, output_root=root/'out', observation_cache=legacy.path)
             self.assertEqual(code, 2, (run/'run.json').read_text())
             self.assertEqual(json.loads((run/'artifacts/barline-grid.json').read_text())['status'], 'supported')
-            self.assertEqual(json.loads((run/'chart.json').read_text())['status'], 'partial')
+            self.assertEqual(json.loads((run/'run.json').read_text())['status'], 'partial')
             draft = read_draft(run/'draft.json')
             self.assertEqual(len(draft['notes']), 6)
             self.assertEqual(draft['projection']['geometry_status'], 'unavailable')
@@ -153,7 +153,7 @@ class DraftTest(unittest.TestCase):
                 self.assertIsNone(note['end_beat'])
                 self.assertIn('template_geometry_unavailable', note['issues'])
                 self.assertTrue(note['evidence']['start']['witnesses'])
-            self.assertTrue((run/'review.html').is_file())
+            self.assertTrue((run.parent/'chart.png').is_file())
 
     def test_frame_marker_uses_original_video_coordinates_after_alignment_and_edit(self):
         from ez2rc.v2.review import export_frame
@@ -292,7 +292,6 @@ class DraftTest(unittest.TestCase):
             self.assertTrue(all('start_grid_ambiguous' in n['issues'] and n['status'] == 'unresolved'
                                 for n in draft['notes']))
             self.assertTrue(draft['projection']['unprocessed_motion'])
-            self.assertEqual(json.loads((run/'chart.json').read_text())['notes'], [])
             identity = longs[0]['id']
             with patch('builtins.print'):
                 self.assertEqual(main(['edit', str(path), '--id', identity, '--lane', '2',
@@ -313,34 +312,3 @@ class DraftTest(unittest.TestCase):
             _, again = execute(song, output_root=root/'out', observation_cache=run/'artifacts/observations')
             self.assertEqual(read_draft(again/'draft.json')['notes'], draft['notes'])
             self.assertEqual(read_draft(path), edited)
-            song.write_text(song.read_text().replace('measure_beats = [1, 1]', ''))
-            _, unknown = execute(song, output_root=root/'out', observation_cache=run/'artifacts/observations')
-            incomplete = read_draft(unknown/'draft.json')
-            self.assertEqual(len(incomplete['notes']), len(draft['notes']))
-            self.assertTrue(all(n['start_beat'] is None and n['status'] == 'unresolved'
-                                for n in incomplete['notes']))
-
-    def test_tail_shift_is_removed_before_projection_but_pixel_landmark_is_preserved(self):
-        from ez2rc.v2.decode import open_decode, lanes
-        from ez2rc.v2.relative_beats import screen_end_reference
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            song = marked_video(root, longnotes=True)
-            _, run = execute(song, output_root=root/'out')
-            decoded = open_decode(run/'artifacts/decode')
-            inputs = {'endpoint_calibrations': []}
-            for lane in lanes(decoded):
-                for e in lane['endpoints']:
-                    inputs['endpoint_calibrations'].append({'endpoint_id': e['id'],
-                        'offset_px': [2, 3], 'beat_shift': [1, 16]})
-            normalized, receipt = screen_end_reference(inputs, decoded)
-            tails = {e['id'] for lane in lanes(decoded) for e in lane['endpoints'] if e['kind'] == 'tail'}
-            self.assertEqual({r['endpoint_id'] for r in receipt['removed_tail_shifts']}, tails)
-            for old, new in zip(inputs['endpoint_calibrations'], normalized['endpoint_calibrations']):
-                self.assertIn('beat_shift', old)
-                self.assertEqual(new['offset_px'], old['offset_px'])
-                self.assertEqual('beat_shift' in new, new['endpoint_id'] not in tails)
-
-
-if __name__ == '__main__':
-    unittest.main()

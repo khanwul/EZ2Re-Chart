@@ -9,7 +9,7 @@ from ez2rc.v2.contracts import ratio, read_ratio
 from ez2rc.v2.draft_color_taps import confirm_color_taps, joint_starts
 from ez2rc.v2.draft_indicator import _extremes, color_ranges, numbered_sweeps
 from ez2rc.v2.draft_tap_sweeps import _sweep
-from ez2rc.v2.endpoint_ranges import closed
+from ez2rc.v2.contracts import closed
 
 
 def scene():

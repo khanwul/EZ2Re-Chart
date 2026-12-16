@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from fractions import Fraction
 from pathlib import Path
 import hashlib
 import math
@@ -12,9 +11,8 @@ import tomllib
 import cv2
 import numpy as np
 
-from .contracts import decimal_bpm, origin_payload, ratio, read_ratio
+from .contracts import decimal_bpm
 from .storage import file_hash
-from .rhythm import RhythmGrid
 
 
 class ConfigError(ValueError):
@@ -75,115 +73,6 @@ def rectangle(value, width, height):
 
 
 @dataclass(frozen=True)
-class JudgmentCalibration:
-    status: str
-    version: str
-    offset_ms: float | None = None
-    error_ms: float | None = None
-
-    def __post_init__(self):
-        string(self.version, "judgment_calibration.version")
-        if self.status == "verified":
-            number(self.offset_ms, "judgment_calibration.offset_ms")
-            number(self.error_ms, "judgment_calibration.error_ms", 0)
-        elif self.status != "unverified" or self.offset_ms is not None or self.error_ms is not None:
-            raise ConfigError("unverified judgment calibration cannot supply assumed corrections")
-
-
-@dataclass(frozen=True)
-class MarkerCalibration:
-    status: str
-    version: str
-    meaning: str
-    offset_ms: float | None = None
-    error_ms: float | None = None
-
-    def __post_init__(self):
-        string(self.version, 'marker_calibration.version')
-        if self.meaning not in ('integer_beat', 'measure_boundary'):
-            raise ConfigError('unknown marker musical meaning')
-        if self.status == 'verified':
-            number(self.offset_ms, 'marker_calibration.offset_ms')
-            number(self.error_ms, 'marker_calibration.error_ms', 0)
-        elif self.status != 'unverified' or self.offset_ms is not None or self.error_ms is not None:
-            raise ConfigError('unverified marker calibration cannot supply assumed corrections')
-
-
-@dataclass(frozen=True)
-class BeatAnchor:
-    id: str
-    beat: Fraction
-    timestamp_ms: float
-    error_ms: float
-    status: str
-    version: str
-
-    def __post_init__(self):
-        string(self.id, 'beat_anchor.id')
-        string(self.version, 'beat_anchor.version')
-        if not isinstance(self.beat, Fraction):
-            raise ConfigError('beat anchor requires a reduced fraction')
-        number(self.timestamp_ms, 'beat_anchor.timestamp_ms')
-        number(self.error_ms, 'beat_anchor.error_ms', 0)
-        if self.status not in ('verified', 'unverified'):
-            raise ConfigError('invalid beat anchor status')
-
-    def snapshot(self):
-        return {**asdict(self), 'beat': ratio(self.beat)}
-
-
-def validate_reference_inputs(calibrations, anchors):
-    meanings = {'beat_signal': 'integer_beat', 'barlines': 'measure_boundary'}
-    if not isinstance(calibrations, dict) or set(calibrations) - meanings.keys():
-        raise ConfigError('unknown marker calibration channel')
-    for channel, calibration in calibrations.items():
-        if not isinstance(calibration, MarkerCalibration) or calibration.meaning != meanings[channel]:
-            raise ConfigError('marker meaning does not match channel')
-    if not isinstance(anchors, (tuple, list)) or any(not isinstance(a, BeatAnchor) for a in anchors):
-        raise ConfigError('beat anchors must be a sequence of BeatAnchor values')
-    if len({a.id for a in anchors}) != len(anchors):
-        raise ConfigError('duplicate beat anchor ID')
-
-
-@dataclass(frozen=True)
-class OriginAdoption:
-    policy: str
-    version: str
-
-    def __post_init__(self):
-        if self.policy not in ('exact_anchor_intersection', 'anchor_interval'):
-            raise ConfigError('unsupported origin adoption policy')
-        string(self.version, 'origin_adoption.version')
-
-
-@dataclass(frozen=True)
-class RangeUncertainty:
-    version: str
-    judgment_scope: str
-    origin_relation: str
-    origin_reference_ms: Fraction | None = None
-    endpoint_component: str | None = None
-
-    def __post_init__(self):
-        string(self.version, 'range_uncertainty.version')
-        if self.judgment_scope != 'shared_all_events':
-            raise ConfigError('judgment uncertainty requires an explicit shared_all_events scope')
-        if self.origin_relation == 'same_clock_shift':
-            if not isinstance(self.origin_reference_ms, Fraction):
-                raise ConfigError('same_clock_shift requires an exact origin reference')
-        elif self.origin_relation != 'unknown' or self.origin_reference_ms is not None:
-            raise ConfigError('unknown origin relation must not supply an origin reference')
-        if self.endpoint_component not in (None, 'calibration_and_localization'):
-            raise ConfigError('endpoint ranges require the complete calibration_and_localization component')
-
-    def snapshot(self):
-        return {'version': self.version, 'judgment_scope': self.judgment_scope,
-                'origin_relation': self.origin_relation,
-                'origin_reference_ms_exact': ratio(self.origin_reference_ms) if self.origin_reference_ms is not None else None,
-                **({'endpoint_component': self.endpoint_component} if self.endpoint_component is not None else {})}
-
-
-@dataclass(frozen=True)
 class SongConfig:
     source: Path
     video: Path
@@ -194,35 +83,15 @@ class SongConfig:
     start_ms: float = 0.0
     end_ms: float | None = None
     algorithm: Path | None = None
-    beat_zero_ms: float | Fraction | None = None
-    measure_beats: Fraction | None = None
-    judgment_calibration: JudgmentCalibration | None = None
-    marker_calibrations: dict[str, MarkerCalibration] = field(default_factory=dict)
-    beat_anchors: tuple[BeatAnchor, ...] = ()
-    origin_adoption: OriginAdoption | None = None
-    range_uncertainty: RangeUncertainty | None = None
-    relative_beats: dict | None = None
     context_before_ms: float = 0.0
     context_after_ms: float = 0.0
-    rhythm_grid: RhythmGrid = field(default_factory=RhythmGrid)
-    spatial_calibration: dict | None = None
-    physical_review: dict | None = None
-    calibration_verification: dict | None = None
 
     def __post_init__(self):
         number(self.context_before_ms, 'context_before_ms', 0)
         number(self.context_after_ms, 'context_after_ms', 0)
-        if not isinstance(self.rhythm_grid, RhythmGrid):
-            raise ConfigError('rhythm_grid must be a RhythmGrid')
 
     def snapshot(self):
-        values = {k: str(v) if isinstance(v, Path) else v for k, v in asdict(self).items()}
-        values.update(origin_payload(self.beat_zero_ms))
-        values['measure_beats'] = ratio(self.measure_beats) if self.measure_beats is not None else None
-        values['beat_anchors'] = [a.snapshot() for a in self.beat_anchors]
-        values['range_uncertainty'] = self.range_uncertainty.snapshot() if self.range_uncertainty is not None else None
-        values['rhythm_grid'] = self.rhythm_grid.snapshot()
-        return values
+        return {k: str(v) if isinstance(v, Path) else v for k, v in asdict(self).items()}
 
 
 @dataclass(frozen=True)
@@ -409,60 +278,14 @@ def load_song(path: str | Path) -> SongConfig:
     inp = table(data["input"], {"video", "profile", "start_ms", "end_ms",
                                 "context_before_ms", "context_after_ms"}, {"video", "profile"})
     meta = table(data["metadata"], {"title", "difficulty"}, {"title", "difficulty"})
-    timing = table(data["timing"], {"mode", "bpm", "beat_zero_ms", "beat_zero_ms_exact", "measure_beats", "judgment_calibration",
-                                     "marker_calibrations", "beat_anchors", "origin_adoption", "range_uncertainty", "relative_beats", "rhythm_grid", "spatial_calibration", "physical_review", "calibration_verification"}, {"mode", "bpm"})
+    timing = data['timing']
+    if isinstance(timing, dict) and (extra := timing.keys() - {'mode', 'bpm'}):
+        raise ConfigError(f"unsupported timing settings {sorted(extra)}. "
+                          "Keep only mode and bpm. The first observed barline defines beat zero.")
+    table(timing, {'mode', 'bpm'}, {'mode', 'bpm'})
     if timing["mode"] != "fixed":
         raise ConfigError("only explicitly supplied fixed BPM is implemented")
     decimal_bpm(timing["bpm"])
-    origin = number(timing['beat_zero_ms'], 'timing.beat_zero_ms') if 'beat_zero_ms' in timing else None
-    if 'beat_zero_ms_exact' in timing:
-        if 'beat_zero_ms' in timing:
-            raise ConfigError('supply only one beat origin representation')
-        try:
-            origin = read_ratio(timing['beat_zero_ms_exact'])
-        except ValueError as exc:
-            raise ConfigError(f'invalid timing.beat_zero_ms_exact: {exc}') from exc
-    measure = None
-    if 'measure_beats' in timing:
-        try:
-            measure = read_ratio(timing['measure_beats'])
-            if measure <= 0:
-                raise ValueError('measure length must be positive')
-        except ValueError as exc:
-            raise ConfigError(f'invalid timing.measure_beats: {exc}') from exc
-    judgment = None
-    if 'judgment_calibration' in timing:
-        value = table(timing['judgment_calibration'], {'status', 'version', 'offset_ms', 'error_ms'}, {'status', 'version'})
-        judgment = JudgmentCalibration(**value)
-    calibrations = {}
-    for channel, value in table(timing.get('marker_calibrations', {}), {'beat_signal', 'barlines'}).items():
-        calibrations[channel] = MarkerCalibration(**table(value, MarkerCalibration.__dataclass_fields__,
-                                                          {'status', 'version', 'meaning'}))
-    anchors = []
-    if not isinstance(timing.get('beat_anchors', []), list):
-        raise ConfigError('timing.beat_anchors must be an array of tables')
-    for value in timing.get('beat_anchors', []):
-        value = dict(table(value, BeatAnchor.__dataclass_fields__, BeatAnchor.__dataclass_fields__))
-        try:
-            value['beat'] = read_ratio(value['beat'])
-        except ValueError as exc:
-            raise ConfigError(f'invalid beat anchor: {exc}') from exc
-        anchors.append(BeatAnchor(**value))
-    validate_reference_inputs(calibrations, anchors)
-    adoption = None
-    if 'origin_adoption' in timing:
-        adoption = OriginAdoption(**table(timing['origin_adoption'], {'policy', 'version'}, {'policy', 'version'}))
-    uncertainty = None
-    if 'range_uncertainty' in timing:
-        value = dict(table(timing['range_uncertainty'],
-                           {'version', 'judgment_scope', 'origin_relation', 'origin_reference_ms_exact', 'endpoint_component'},
-                           {'version', 'judgment_scope', 'origin_relation'}))
-        if 'origin_reference_ms_exact' in value:
-            try:
-                value['origin_reference_ms'] = read_ratio(value.pop('origin_reference_ms_exact'))
-            except ValueError as exc:
-                raise ConfigError(f'invalid uncertainty origin reference: {exc}') from exc
-        uncertainty = RangeUncertainty(**value)
     video = (source.parent / string(inp["video"], "input.video")).resolve()
     profile_name = string(inp["profile"], "input.profile")
     # IDs are resolved in a profiles/ directory beside the song config.
@@ -481,47 +304,9 @@ def load_song(path: str | Path) -> SongConfig:
     if "algorithm" in data:
         settings = table(data["algorithm"], {"config"}, {"config"})
         algorithm = (source.parent / string(settings["config"], "algorithm.config")).resolve()
-    relative, spatial_calibration, physical_review, calibration_verification = None, None, None, None
-    try:
-        grid = RhythmGrid(**table(timing.get('rhythm_grid', {}), {'subdivisions'}))
-    except ValueError as exc:
-        raise ConfigError(f'invalid rhythm_grid: {exc}') from exc
-    if 'relative_beats' in timing:
-        value = table(timing['relative_beats'], {'path', 'sha256'}, {'path', 'sha256'})
-        checksum = string(value['sha256'], 'relative_beats.sha256')
-        if len(checksum) != 64 or any(c not in '0123456789abcdef' for c in checksum):
-            raise ConfigError('relative_beats.sha256 must be a lowercase SHA-256')
-        relative = {'path': str((source.parent / string(value['path'], 'relative_beats.path')).resolve()),
-                    'sha256': checksum}
-    if 'spatial_calibration' in timing:
-        if relative is not None:
-            raise ConfigError('supply manual relative_beats or automatic spatial_calibration')
-        value = table(timing['spatial_calibration'], {'path', 'sha256'}, {'path', 'sha256'})
-        checksum = string(value['sha256'], 'spatial_calibration.sha256')
-        if len(checksum) != 64 or any(c not in '0123456789abcdef' for c in checksum):
-            raise ConfigError('spatial_calibration.sha256 must be a lowercase SHA-256')
-        spatial_calibration = {'path': str((source.parent / string(value['path'], 'spatial_calibration.path')).resolve()),
-                               'sha256': checksum}
-    if 'physical_review' in timing:
-        value = table(timing['physical_review'], {'path', 'sha256'}, {'path', 'sha256'})
-        checksum = string(value['sha256'], 'physical_review.sha256')
-        if len(checksum) != 64 or any(c not in '0123456789abcdef' for c in checksum):
-            raise ConfigError('physical_review.sha256 must be a lowercase SHA-256')
-        physical_review = {'path': str((source.parent / string(value['path'], 'physical_review.path')).resolve()),
-                           'sha256': checksum}
-    if 'calibration_verification' in timing:
-        value = table(timing['calibration_verification'], {'path', 'sha256'}, {'path', 'sha256'})
-        checksum = string(value['sha256'], 'calibration_verification.sha256')
-        if len(checksum) != 64 or any(c not in '0123456789abcdef' for c in checksum):
-            raise ConfigError('calibration_verification.sha256 must be a lowercase SHA-256')
-        calibration_verification = {
-            'path': str((source.parent / string(value['path'], 'calibration_verification.path')).resolve()),
-            'sha256': checksum}
     return SongConfig(source, video, profile, title, difficulty, timing["bpm"], start, end, algorithm,
-                      origin, measure, judgment, calibrations, tuple(anchors), adoption, uncertainty, relative,
                       number(inp.get('context_before_ms', 0), 'context_before_ms', 0),
-                      number(inp.get('context_after_ms', 0), 'context_after_ms', 0), grid, spatial_calibration, physical_review,
-                      calibration_verification)
+                      number(inp.get('context_after_ms', 0), 'context_after_ms', 0))
 
 
 def load_algorithm(path: Path | None) -> AlgorithmConfig:

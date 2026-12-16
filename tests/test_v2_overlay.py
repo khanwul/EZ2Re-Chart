@@ -12,7 +12,7 @@ from ez2rc.v2.draft import change_note, read_draft, save_draft
 from ez2rc.v2.motion import STATUS
 from ez2rc.v2.overlay import BeatGrid, frame_origins, Outlines
 from ez2rc.v2.runner import execute
-from test_v2_barline_pipeline import marked_video
+from v2_fixtures import marked_video
 
 
 class OverlayTest(unittest.TestCase):

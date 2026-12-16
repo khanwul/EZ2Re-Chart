@@ -10,7 +10,7 @@ from ez2rc.v2.contracts import ratio, read_ratio
 from ez2rc.v2.draft_phase import (
     _conflicting_starts, _indicator_ranges, _phase_estimators, _relative_bounds, _track, recover_positions,
 )
-from ez2rc.v2.endpoint_ranges import closed
+from ez2rc.v2.contracts import closed
 
 
 class DraftPhaseTest(unittest.TestCase):

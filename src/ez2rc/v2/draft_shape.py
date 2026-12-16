@@ -3,8 +3,7 @@ from collections import defaultdict
 from itertools import groupby, product
 
 from .barline_grid import _unbranched_rows, independent_assignments
-from .contracts import exact_ms, read_ratio
-from .endpoint_ranges import closed
+from .contracts import closed, exact_ms, read_ratio
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 
 

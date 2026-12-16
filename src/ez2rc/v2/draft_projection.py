@@ -2,8 +2,8 @@
 from collections import defaultdict
 from fractions import Fraction
 
-from .barline_grid import spatial_reference
-from .contracts import exact_ms, ratio, read_ratio
+from .barline_grid import numbered_rows
+from .contracts import closed, exact_ms, ratio, read_ratio
 from .decode import KINDS, lanes
 from .draft_color_taps import confirm_color_taps
 from .draft_hold_rivals import reject_interior_rivals, rival_requests
@@ -13,7 +13,9 @@ from .draft_phase import recover_positions
 from .draft_shape import confirm_taps, tap_requests
 from .motion import STATUS, timeline
 from .observation import template_shapes
-from .relative_beats import project_relative_beats
+from .observed_geometry import observed_geometry
+from .draft_tap_anchors import extend_draft_tap_anchors
+from .draft_start_grid import refine_draft_starts
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .window import HOLD_REASON
 
@@ -89,7 +91,47 @@ def _review_witnesses(witnesses, coordinate_ids):
     return [ordered[i] for i in sorted({0, len(ordered) // 2, len(ordered) - 1})]
 
 
-def project_draft(observations, movement, decoded, barlines, *, allowed_candidates=None, analysis_scope=None):
+def _project_starts(observations, movement, lines, endpoints, candidates, data, shapes, error):
+    anchors = {key: beat for key, (beat, _) in lines.items()}
+    rows = {key: samples for key, (_, samples) in lines.items()}
+    model, nodes, geometry = observed_geometry(observations, movement, endpoints, anchors, rows, error)
+    if model.status == 'conditional':
+        model, geometry['draft_tap_anchors'] = extend_draft_tap_anchors(
+            model, nodes, endpoints, observations, shapes,
+            movement.manifest['key']['parameters']['min_similarity'], exact_ms(error))
+    geometry.update(status=model.status, scale_bounds_px_per_beat=list(map(ratio, model.scale)) if model.scale else None)
+    points = []
+    for candidate in candidates:
+        if not candidate['selected']:
+            continue
+        for side in ('start', 'end'):
+            eid = candidate[side]
+            if eid is None:
+                continue
+            result = data[eid]
+            if endpoints[eid]['q_px'] is None:
+                result['reasons'] = ['missing_or_unlocalized_endpoint']
+                continue
+            node = nodes.get(eid)
+            offset = read_ratio(result['offset_px'])
+            domain = model.project(node, (offset, offset))
+            if domain:
+                labels = [r[1] for r in model.constraints[node]]
+                inside = min(labels) <= domain[0] <= domain[1] <= max(labels)
+                result.update(beat_range=closed(*domain),
+                              reasons=[] if inside else ['constant_spatial_scale_extension'])
+            else:
+                result['reasons'] = ['constant_spatial_scale_conflict' if model.status == 'conflict' else
+                                     'constant_spatial_scale_unavailable' if model.status != 'conditional' else
+                                     'no_observed_path_to_numbered_barline']
+            points.append(dict(id=eid, candidate_id=candidate['id'], node=node, side=side,
+                               pixel_status=candidate['pixel_status'], offset=offset, result=result))
+    if model.status == 'conditional':
+        geometry['draft_start_grid'] = refine_draft_starts(model, points)
+    return geometry
+
+
+def project_draft(observations, movement, decoded, barlines, *, analysis_scope=None):
     if (movement.manifest['key']['parents'] != [observations.id]
             or decoded.manifest['key']['parents'][:2] != [observations.id, movement.id]
             or barlines['observation_cache_id'] != observations.id
@@ -105,10 +147,7 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
     times = dict(zip(map(int, clock['frame_id']), map(float, clock['timestamp_ms'])))
     # This is a declared draft assumption, not a verified localization bound.
     error = profile.get('draft_localization_error_px', 1)
-    calibration = {'format': 'ez2rc.spatial-calibration', 'schema_version': 1, 'version': VERSION,
-                   'observation_cache_id': observations.id, 'motion_cache_id': movement.id,
-                   'decode_cache_id': decoded.id, 'localization_error_px': error,
-                   'endpoint_calibrations': []}
+    selected_endpoints = {}
     requests, candidates, endpoint_data = defaultdict(list), [], {}
     coordinate_ids = {}
     shape_requests, hold_requests, neighbor_requests = {}, {}, {}
@@ -141,10 +180,8 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
                 kind = endpoint['kind']
                 height = shapes[lane['lane']][kind][0] if shapes is not None else None
                 offset = draft_endpoint_offset(profile, kind, height)
-                if candidate['selected'] and endpoint['q_px'] is not None:
-                    calibration['endpoint_calibrations'].append({
-                        'endpoint_id': eid, 'candidate_id': candidate['id'], 'version': VERSION,
-                        'offset_px': [offset, offset], 'position_error_px': error})
+                if candidate['selected']:
+                    selected_endpoints[eid] = endpoint
                 if eid not in endpoint_data:
                     coordinate_ids[eid] = {r['observation_id'] for r in endpoint.get('coordinate_observations', ())
                                            if endpoint['q_px'] is not None}
@@ -152,15 +189,11 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
                     for oid in endpoint['observation_ids']:
                         frame, lane_id, seed = [int(v[1:]) for v in oid.split(':')]
                         requests[(frame, lane_id, seed, KINDS.index(kind))].append(eid)
-    reference = spatial_reference(barlines, calibration)
-    relative = (project_relative_beats(observations, movement, decoded, reference,
-                                      measure_beats=(read_ratio(reference['measure_beats'])
-                                                     if reference['measure_beats'] else None), draft_tap_anchors=True,
-                                      draft_start_grid=True)
-                if reference is not None and shapes is not None else None)
-    relative_rows = {r['candidate_id']: r for r in relative['candidates']} if relative else {}
+    lines = numbered_rows(barlines)
+    geometry = (_project_starts(observations, movement, lines, selected_endpoints, candidates, endpoint_data, shapes, error)
+                if lines and shapes else {})
     origin_issues = list(barlines['reasons'])
-    if reference is None:
+    if not lines:
         origin_issues.append('barline_origin_unavailable_or_ambiguous')
     geometry_issues = ['template_geometry_unavailable'] if shapes is None else []
     for chunk in observations.chunks():
@@ -180,12 +213,9 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
         data['witnesses'] = _review_witnesses(data['witnesses'], coordinate_ids[eid])
     notes, alternatives = [], []
     for candidate in candidates:
-        if allowed_candidates is not None and candidate['id'] not in allowed_candidates:
-            continue
         scope = scoped[candidate['event_id']] if analysis_scope is not None else None
         if scope is not None and not scope['included']:
             continue
-        source = relative_rows.get(candidate['id'])
         evidence = {'event_id': candidate['event_id'], 'pixel_status': candidate['pixel_status'],
                     'pixel_reason': candidate['pixel_reason']}
         values, reasons = {}, [*origin_issues, *geometry_issues]
@@ -194,15 +224,11 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
             if scope['hold_resolution']:
                 reasons.append(HOLD_REASON)
         for side in ('start', 'end'):
-            point = source['endpoints'].get(side) if source else None
-            domain = point['relative_beat']['beat_range'] if point and point['relative_beat'] else None
-            values[side] = ratio((read_ratio(domain['lower'])+read_ratio(domain['upper']))/2) if domain else None
             raw = endpoint_data.get(candidate[side])
+            domain = raw.get('beat_range') if raw else None
+            values[side] = ratio((read_ratio(domain['lower'])+read_ratio(domain['upper']))/2) if domain else None
             evidence[side] = ({**raw, 'beat_range': domain, 'estimate': values[side],
-                               **({'shared_candidate_ticks': point['draft_start_ticks']}
-                                  if point and 'draft_start_ticks' in point else {}),
-                               'reasons': point['reasons'] if point else ['no_selected_coordinate_solution']}
-                              if raw else None)
+                               'reasons': raw.get('reasons', ['no_selected_coordinate_solution'])} if raw else None)
         if candidate['pixel_status'] != 'resolved':
             reasons.append('pixel_' + candidate['pixel_status'])
         if values['start'] is None:
@@ -228,7 +254,6 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
             current.update(last_frame=int(fid), end_ms=float(ms))
         else:
             current = None
-    geometry = relative.get('observed_geometry', {}) if relative else {}
     scale = geometry.get('scale_bounds_px_per_beat')
     placements = None
     start_grid = geometry.get('draft_start_grid') or {}
@@ -247,8 +272,8 @@ def project_draft(observations, movement, decoded, barlines, *, allowed_candidat
             **({'tap_placements': placements} if placements else {}),
             'default_start_reference': 'template_bottom',
             'start_ticks_per_beat': DRAFT_GRID.ticks_per_beat,
-            'measure_beats': reference['measure_beats'] if reference is not None else None,
-            **({'barline_beats': barlines['barline_beats'] if reference else [],
+            'measure_beats': None,
+            **({'barline_beats': barlines['barline_beats'] if lines else [],
                 'unplaced_marker_ids': barlines['unplaced_marker_ids'],
                 'uncertain_measure_spans': barlines['uncertain_measure_spans']} if 'barline_beats' in barlines else {}),
             'coordinate': 'first_numbered_barline_zero', 'origin_issues': sorted(set(origin_issues)),

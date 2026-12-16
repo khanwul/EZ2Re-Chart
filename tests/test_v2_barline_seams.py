@@ -70,7 +70,7 @@ class SeamCrossingTests(unittest.TestCase):
             yield chunk
 
     def infer(self):
-        return infer_barline_grid(self.obs, self.motion, '187.5', None, observed_meter=True)
+        return infer_barline_grid(self.obs, self.motion, '187.5')
 
     def assert_unresolved(self):
         result = self.infer()

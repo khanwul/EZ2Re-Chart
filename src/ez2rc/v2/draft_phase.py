@@ -9,10 +9,9 @@ import warnings
 import numpy as np
 
 from .barline_grid import _unbranched_rows, independent_assignments
-from .contracts import exact_ms, ratio, read_ratio
+from .contracts import closed, exact_ms, ratio, read_ratio
 from .draft_placements import pixel_separation, translated_placements
 from .draft_start_grid import intersect_scale
-from .endpoint_ranges import closed
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 
 

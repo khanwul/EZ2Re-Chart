@@ -1,6 +1,6 @@
-"""EZ2Re:Chart gameplay-video chart extraction, version 2 contracts."""
+"""EZ2Re:Chart gameplay-video chart extraction."""
 
 from .v2 import __version__
-from .v2.contracts import Chart, Event, Metadata, Note, Timing
+from .v2.contracts import Metadata
 
-__all__ = ["Chart", "Event", "Metadata", "Note", "Timing", "__version__"]
+__all__ = ["Metadata", "__version__"]

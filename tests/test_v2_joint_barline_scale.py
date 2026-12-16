@@ -43,7 +43,7 @@ def scene(shoulder, cap):
              step_error_px=ids*0, status=(ids>=258).astype(int), links=links)]),
         manifest=dict(key=dict(parents=['obs'], parameters=dict(
             match_tolerance_px=.35, max_speed_px_per_ms=1.))))
-    return infer_barline_grid(obs, motion, '187.5', None, observed_meter=True)
+    return infer_barline_grid(obs, motion, '187.5')
 
 
 class JointBarlineScaleTest(unittest.TestCase):

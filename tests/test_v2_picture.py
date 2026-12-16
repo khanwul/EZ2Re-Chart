@@ -14,7 +14,7 @@ import numpy as np
 from ez2rc.v2.cli import main
 from ez2rc.v2.draft import create_draft, read_draft, save_draft
 from ez2rc.v2.picture import IMAGE_NAME, chart_strips, pending_items
-from test_v2_barline_pipeline import marked_video
+from v2_fixtures import marked_video
 
 
 class PictureTest(unittest.TestCase):
@@ -251,7 +251,6 @@ class PictureTest(unittest.TestCase):
                 run = json.loads((result/'.ez2rc/run.json').read_text())
                 self.assertEqual(run['status'], 'complete')
                 self.assertEqual(run['stages']['timing']['status'], 'complete')
-                self.assertEqual(run['stages']['timing']['confirmed_chart_status'], 'partial')
                 self.assertEqual(run['picture']['pending_choices'], 0)
                 grid = json.loads((result/'.ez2rc/artifacts/barline-grid.json').read_text())
                 assignments = grid['hypotheses'][0]['assignments']

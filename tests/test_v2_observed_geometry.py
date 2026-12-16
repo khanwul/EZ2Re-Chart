@@ -9,7 +9,7 @@ import numpy as np
 
 from ez2rc.v2.difference_constraints import ConstraintConflict
 from ez2rc.v2.motion import STATUS
-from ez2rc.v2.observed_geometry import (LEGACY_LOCALIZATION_SCOPE, LOCALIZATION_SCOPE,
+from ez2rc.v2.observed_geometry import (LOCALIZATION_SCOPE,
                                        observed_geometry, search_censored)
 
 
@@ -67,7 +67,7 @@ class ObservedGeometryTest(unittest.TestCase):
                 failures += abs(results[1][1][0]-results[1][0][0]-35)>4
         self.assertGreater(failures,0)
 
-    def project_scene(self, *, legacy=False, conflict=False, effect_bridge=False, review=None, error=0):
+    def project_scene(self, *, conflict=False, effect_bridge=False, error=0):
         observations,movement,decoded,selections,clock,chunk = translated_observations()
         if effect_bridge:chunk['flags'][0,1] |= 2
         before = {k:v.copy() for k,v in chunk.items()}
@@ -75,11 +75,9 @@ class ObservedGeometryTest(unittest.TestCase):
         if conflict:
             anchors['zero'].append({'frame_id':1,'y_px':180})
         with patch('ez2rc.v2.observed_geometry.timeline',return_value=clock), \
-             patch('ez2rc.v2.observed_geometry.lanes',return_value=selections), \
              patch('ez2rc.v2.observed_geometry.template_shapes',return_value=[{k:(3,8) for k in ('tap','head','tail')}]*3):
-            result = observed_geometry(observations,movement,decoded,{'zero':F(0),'one':F(1)},anchors,error,
-                localization_scope=LEGACY_LOCALIZATION_SCOPE if legacy else LOCALIZATION_SCOPE,
-                reviewed_localizations=[review] if review else ())
+            ends = {e['id']: e for lane in selections for e in lane['endpoints']}
+            result = observed_geometry(observations,movement,ends,{'zero':F(0),'one':F(1)},anchors,error)
         for key,value in before.items():np.testing.assert_array_equal(chunk[key],value)
         return result
 
@@ -94,26 +92,9 @@ class ObservedGeometryTest(unittest.TestCase):
         self.assertEqual(model.project(nodes['head']),(F(4,5),F(4,5)))
         # High-scoring aliases cannot create a bridge across an unmeasured gap.
         self.assertIsNone(model.project(nodes['distant']))
-        with self.assertRaises(ConstraintConflict):self.project_scene(legacy=True)
 
     def test_conflicting_selected_localizations_are_not_removed_to_obtain_a_fit(self):
         with self.assertRaises(ConstraintConflict):self.project_scene(conflict=True)
-
-    def test_explicit_visible_measurement_bridges_only_its_reviewed_observation(self):
-        model,nodes,_ = self.project_scene(effect_bridge=True,error=1)
-        self.assertIsNone(model.project(nodes['head']))
-        review={'endpoint_id':'head','observation_id':'f0:l0:y80','frame_id':0,
-                'template_top_interval_px':[79,81],'visibility':'fully_visible_unoccluded',
-                'evidence_ids':['procedural-renderer']}
-        model,nodes,diagnostics = self.project_scene(effect_bridge=True,review=review,error=1)
-        lower,upper=model.project(nodes['head'])
-        self.assertLessEqual(lower,F(4,5));self.assertGreaterEqual(upper,F(4,5))
-        self.assertIsNone(model.project(nodes['distant']))
-        self.assertEqual(diagnostics['reviewed_localizations'],[review])
-        self.assertFalse(diagnostics['verified'])
-        with self.assertRaisesRegex(ValueError,'understates'):
-            self.project_scene(effect_bridge=True,error=1,
-                               review={**review,'template_top_interval_px':[80,80]})
 
     def test_fully_visible_pattern_can_be_censored_by_the_search_window(self):
         x,y=np.meshgrid(np.arange(7),np.arange(80))

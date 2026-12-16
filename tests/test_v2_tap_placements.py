@@ -17,7 +17,7 @@ from ez2rc.v2.contracts import ratio
 from ez2rc.v2.draft import change_note, create_draft, read_draft, save_draft
 from ez2rc.v2.draft_phase import recover_positions
 from ez2rc.v2.draft_projection import apply_start_grid
-from ez2rc.v2.endpoint_ranges import closed
+from ez2rc.v2.contracts import closed
 from ez2rc.v2.picture import label, pending_items
 from ez2rc.v2.storage import file_hash
 

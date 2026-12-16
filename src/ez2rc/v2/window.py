@@ -3,7 +3,6 @@
 Scope is about visible evidence, not judgment time. A projected sprite crossing
 is only a possible association with the requested window, never a new raw hit.
 """
-from dataclasses import replace
 import math
 
 import numpy as np
@@ -151,24 +150,3 @@ def analysis_scope(observations, movement, decoded, window):
             'requested_frame_bounds': [int(core_ids[0]), int(core_ids[-1]) + 1],
             'requested_frame_count': int(requested.sum()), 'auxiliary_frame_count': int((~requested).sum()),
             'candidates': candidates, 'events': events}
-
-
-def scope_events(events, pixels, scope):
-    by_id = {e['event_id']: e for e in scope['events']}
-    if {e.id for e in events} != set(by_id) or {p['id'] for p in pixels} != set(by_id):
-        raise ValueError('analysis scope events differ from decode output')
-    kept_events, kept_pixels = [], []
-    for event, pixel in zip(events, pixels, strict=True):
-        if event.id != pixel['id']:
-            raise ValueError('analysis scope event order differs')
-        row = by_id[event.id]
-        if not row['included']:
-            continue
-        p = {**pixel, 'analysis_scope': row['scope'], 'decode_status': pixel['status'],
-             'hold_resolution': row['hold_resolution']}
-        if row['hold_resolution']:
-            reason = 'requested-window membership is uncertain; auxiliary observations retained'
-            p = {**p, 'status': 'ambiguous', 'reason': p['reason'] + '; ' + reason}
-            event = replace(event, status='ambiguous', reason=event.reason + '; ' + reason)
-        kept_events.append(event); kept_pixels.append(p)
-    return tuple(kept_events), kept_pixels

@@ -16,15 +16,13 @@ from fractions import Fraction
 import numpy as np
 
 from ez2rc.v2.config import ConfigError, load_song, load_profile, load_algorithm
-from ez2rc.v2.contracts import Event
 from ez2rc.v2.observation import cache_keys, collect, open_observations
 from ez2rc.v2.runner import execute
 from ez2rc.v2.storage import CacheError, CacheWriter
-from ez2rc.v2.window import analysis_scope, scope_events, song_window, window_settings
+from ez2rc.v2.window import analysis_scope, song_window, window_settings
 from v2_fixtures import fixture
-from test_v2_timing_resolver import moving_taps, timing_input, resolve
-from test_v2_barline_pipeline import marked_video
-from test_v2_shared_judgment import UNKNOWN_TOML
+from v2_fixtures import moving_taps
+from v2_fixtures import marked_video
 
 
 def scene():
@@ -107,27 +105,6 @@ class ObservationWindowScopeTest(unittest.TestCase):
         data[0].manifest['key']['parameters']['analysis_window'] = window_settings(0., 30., 0., 10.)
         with self.assertRaisesRegex(ValueError, 'recorded observation window'): project(data)
 
-    def test_filter_preserves_selected_candidate_once_and_holds_boundary_resolution(self):
-        scope = project()
-        events = tuple(Event(f'e{i}', 0, 'incomplete', 'tap', candidate_ids=(f'c{i}',), reason='pending') for i in range(5))
-        pixels = [{'id': e.id, 'status': 'resolved', 'reason': 'pixel', 'selected_intervals': [{'id': f'c{i}'}]}
-                  for i, e in enumerate(events)]
-        before = deepcopy(pixels)
-        kept, output = scope_events(events, pixels, scope)
-        self.assertEqual([e.id for e in kept], ['e0', 'e1', 'e3'])
-        self.assertEqual([p['status'] for p in output], ['resolved', 'ambiguous', 'ambiguous'])
-        self.assertEqual(pixels, before)
-        self.assertEqual([p['selected_intervals'] for p in output], [pixels[i]['selected_intervals'] for i in (0, 1, 3)])
-
-    def test_boundary_membership_cannot_be_promoted_even_with_verified_timing(self):
-        events, pixels, projection = timing_input(('tap',))
-        pixels[0]['reason'] = 'pixel'
-        scope = {'events': [{'event_id': 'e0', 'scope': 'boundary_uncertain', 'included': True, 'hold_resolution': True}]}
-        events, pixels = scope_events(events, pixels, scope)
-        chart, events, _ = resolve((events, pixels, projection))
-        self.assertEqual(chart.notes, ())
-        self.assertEqual(events[0].status, 'ambiguous')
-
     def test_core_alternative_does_not_license_context_only_selected_note(self):
         data = scene(); lane = data[4]
         lane['candidates'][0]['selected'] = False
@@ -139,65 +116,17 @@ class ObservationWindowScopeTest(unittest.TestCase):
 
 
 class ObservationWindowPipelineTest(unittest.TestCase):
-    def test_boundary_hold_survives_spatial_resolution_draft_and_endpoint_ranges(self):
+    def test_boundary_hold_is_retained_for_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            song = marked_video(root)
-            profile = root/'profile.toml'
-            profile.write_text(profile.read_text() + '''\n[position_calibration]
-status = "verified"
-version = "procedural-template-top"
-scope = "profile_endpoints"
-error_px = 1.0
-''')
-            song.write_text(song.read_text().replace('[input]', '[input]\nend_ms = 20.0\ncontext_after_ms = 2500.0')
-                            + '\n[timing.rhythm_grid]\nsubdivisions = [4]\n')
-            code, first = execute(song, output_root=root/'out')
-            self.assertEqual(code, 2, (first/'run.json').read_text())
-            run = json.loads((first/'run.json').read_text())
-            calibration = {'format': 'ez2rc.spatial-calibration', 'schema_version': 1,
-                           'version': 'generated-reference', 'localization_error_px': 1,
-                           'endpoint_calibrations': []}
-            for stage in ('observation', 'motion', 'decode'):
-                calibration[stage+'_cache_id'] = run['stages'][stage]['cache_id']
-            data = json.dumps(calibration).encode()
-            (root/'calibration.json').write_bytes(data)
-            settings = song.read_text() + ('\n[timing.spatial_calibration]\npath = "calibration.json"\n'
-                                          f'sha256 = "{hashlib.sha256(data).hexdigest()}"\n')
-            for endpoint_ranges in (False, True):
-                with self.subTest(endpoint_ranges=endpoint_ranges):
-                    song.write_text(settings + ('\n' + UNKNOWN_TOML
-                        + 'endpoint_component = "calibration_and_localization"\n' if endpoint_ranges else ''))
-                    code, result = execute(song, output_root=root/'out')
-                    self.assertEqual(code, 2, (result/'run.json').read_text())
-                    scope = json.loads((result/'artifacts/analysis-scope.json').read_text())
-                    held = {e['event_id'] for e in scope['events'] if e['hold_resolution']}
-                    self.assertEqual(len(held), 1)
-                    chart = json.loads((result/'chart.json').read_text())
-                    self.assertEqual(chart['status'], 'partial')
-                    self.assertEqual(chart['notes'], [])
-                    self.assertEqual({e['id'] for e in chart['unresolved']}, held)
-                    audit = json.loads((result/'artifacts/spatial-resolution.json').read_text())
-                    self.assertEqual(audit['reasons'], [])  # All spatial prerequisites are satisfied.
-                    self.assertTrue(all(not r['accepted'] and
-                        'requested_window_membership_uncertain' in r['reasons'] for r in audit['decisions']))
-                    draft = json.loads((result/'draft.json').read_text())
-                    self.assertTrue(draft['notes'])
-                    for note in draft['notes']:
-                        self.assertEqual(note['status'], 'unresolved')
-                        self.assertIn('requested_window_membership_uncertain', note['issues'])
-                        self.assertTrue(note['evidence']['hold_resolution'])
-                    if endpoint_ranges:
-                        ranges = json.loads((result/'artifacts/beat-ranges.json').read_text())
-                        self.assertEqual(ranges['bounded_event_count'], 0)
-                        self.assertTrue(all(r['start_beat_range'] is None and
-                            'requested_window_membership_uncertain' in r['reasons'] for r in ranges['events']))
-                    code, replay = execute(song, output_root=root/'out',
-                                           observation_cache=first/'artifacts/observations')
-                    self.assertEqual(code, 2, (replay/'run.json').read_text())
-                    for name in ('chart.json', 'artifacts/events.json', 'artifacts/spatial-resolution.json'):
-                        self.assertEqual((result/name).read_bytes(), (replay/name).read_bytes())
-                    self.assertEqual(json.loads((replay/'draft.json').read_text())['notes'], draft['notes'])
+            path = marked_video(root, longnotes=True)
+            path.write_text(path.read_text().replace('[input]', '[input]\nend_ms = 20.0\ncontext_after_ms = 2500.0'))
+            code, run = execute(path, output_root=root/'out')
+            self.assertEqual(code, 2)
+            notes = json.loads((run/'draft.json').read_text())['notes']
+            self.assertTrue(all(n['status'] == 'unresolved' for n in notes))
+            _, replay = execute(path, output_root=root/'out', observation_cache=run/'artifacts/observations')
+            self.assertEqual(notes, json.loads((replay/'draft.json').read_text())['notes'])
 
     def test_vfr_range_context_cache_identity_and_no_duplicate_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -255,11 +184,10 @@ error_px = 1.0
             included = {e['event_id'] for e in scope['events'] if e['included']}
             self.assertEqual({e['id'] for e in exported['events']}, included)
             self.assertEqual(exported['analysis_scope_ref'], 'artifacts/analysis-scope.json')
-            self.assertIn('Requested observation window', (run/'report.html').read_text())
             for name in ('video.mkv', 'profile.toml', 'note.png', 'head.png', 'tail.png'): (root/name).unlink()
             code, replay = execute(path, output_root=root/'out', observation_cache=run/'artifacts/observations')
             self.assertEqual(code, 2, (replay/'run.json').read_text())
-            for name in ('analysis-scope.json', 'events.json', 'timing-resolution.json'):
+            for name in ('analysis-scope.json', 'events.json'):
                 self.assertEqual((run/'artifacts'/name).read_bytes(), (replay/'artifacts'/name).read_bytes())
             path.write_text(path.read_text().replace('context_after_ms = 140.0', 'context_after_ms = 160.0'))
             code, mismatch = execute(path, output_root=root/'out', observation_cache=run/'artifacts/observations')

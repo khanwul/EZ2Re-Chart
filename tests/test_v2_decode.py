@@ -622,11 +622,8 @@ class IntervalDPTest(unittest.TestCase):
             _, run = execute(path, output_root=root / 'out')
             events = json.loads((run / 'artifacts/events.json').read_text())
             self.assertTrue((run / events['decode_ref']).is_file())
-            self.assertEqual(events['pending_stages'], ['timing'])
-            candidate_ids = {c['id'] for c in events['candidates']}
-            self.assertTrue(all(set(e['candidate_ids']) <= candidate_ids for e in events['events']))
-            self.assertTrue(all(e['start_ms'] is None and e['end_ms'] is None for e in events['events']))
-            self.assertEqual(json.loads((run / 'chart.json').read_text())['notes'], [])
+            self.assertFalse((run / 'chart.json').exists())
+            self.assertTrue(all('candidate_ids' in event for event in events['events']))
             (root / 'algo.toml').write_text('schema_version = 1\nchunk_frames = 2\n[decode]\nambiguity_cost = 0.7\n')
             with patch('ez2rc.v2.capture.av.open', side_effect=AssertionError('no decoding')):
                 code, second = execute(path, output_root=root / 'out', observation_cache=run / 'artifacts/observations')

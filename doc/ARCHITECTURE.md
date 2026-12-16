@@ -10,13 +10,11 @@ flowchart TD
     obs --> fusion["Combine sightings at a common scroll position"]
     motion --> fusion
     fusion --> decode["Select compatible taps and holds in each lane"]
-    decode -->|Selected events| timing["Resolve beat positions"]
-    decode -->|Selections and alternatives| review["Project beat estimates for review"]
-    timing --> chart["Automatic chart (chart.json)"]
-    review --> draft["Editable draft (draft.json)"]
+    decode -->|Selections and alternatives| draft["Editable draft (draft.json)"]
+    obs --> lines["Number observed measure lines from beat zero"]
+    lines --> draft
+    draft --> review["Chart image, photos and overlay"]
 ```
-
-*Figure 1. The automatic chart records which events pass the timing checks. The editable draft carries competing interpretations forward for review.*
 
 ## 1. Inputs and observations
 
@@ -55,27 +53,13 @@ Backtracking gives one minimum-cost interpretation. A reverse pass gives the bes
 
 ## 4. From pixels to musical beats
 
-### Recording-clock timing
-
-An endpoint at $q$ reaches the judgment line when cumulative scroll reaches $q$. The implementation locates that crossing on the sampled scroll curve and, when supported, interpolates between adjacent frame timestamps. If the screen held the same position across multiple frames, the crossing has a time bracket. Missing frames or uncertain motion can leave it unavailable. [Time projection](../src/ez2rc/v2/timing.py)
-
-Given a crossing with verified endpoint and judgment calibration, let $\tau$ be its corrected recording time and $\tau_0$ the recording time of beat zero, both in milliseconds. For a fixed tempo $B$ in beats per minute, the note's beat is
-
-$$
-b = (\tau-\tau_0)\,B/60000.
-$$
-
-BPM supplies a beat duration. A recording can start before the song, so converting a timestamp also requires an independently specified or resolved beat origin. [Timing resolution](../src/ez2rc/v2/timing.py) · [Origin adoption](../src/ez2rc/v2/origin.py)
-
-### Relative timing from measure lines
-
 The spatial method tracks thin horizontal lines shared by the lanes. In the video draft, the first identified line establishes beat zero. The extractor uses the supplied BPM and the times when later lines cross the same screen row to locate measure boundaries across meter changes. It flags ambiguous or possibly missing lines for review. [Measure-line tracking and numbering](../src/ez2rc/v2/barline_grid.py)
 
-Numbered lines act as anchors for a shared positive scale in pixels per beat. The solver constrains that scale and the distances from an endpoint to the anchors using the recorded positions and their bounds. An endpoint can then have a range of feasible beats. For automatic acceptance, a grid position must be consistent with the shared geometry, with the selected physical note, and with the relevant calibration. Both ends of a hold must admit a positive duration. [Spatial constraints](../src/ez2rc/v2/spatial_constraints.py) · [Grid refinement](../src/ez2rc/v2/rhythm_refinement.py) · [Acceptance criteria](../src/ez2rc/v2/spatial_resolution.py)
+Numbered lines act as anchors for a shared positive scale in pixels per beat. The solver constrains that scale and the distances from an endpoint to the anchors using the recorded positions and their bounds. An endpoint can then have a range of feasible beats. A uniquely placed start can constrain other starts through shared frames. The draft keeps optical estimates alongside grid candidates and requires a positive hold duration. [Spatial constraints](../src/ez2rc/v2/spatial_constraints.py) · [Grid refinement](../src/ez2rc/v2/draft_start_grid.py)
 
 ## 5. Outputs, review, and limitations
 
-The automatic chart in `.ez2rc/chart.json` records the notes that pass the timing checks and lists unresolved events separately. The editable `.ez2rc/draft.json` retains selected candidates, alternatives, and source frames for review. The draft assigns a tap or hold start when the evidence supports a single grid position. It estimates a hold end from the midpoint of its measured range. To trace a pictured note, follow its `evidence.event_id` from the draft into `.ez2rc/artifacts/events.json`. [Draft projection](../src/ez2rc/v2/draft_projection.py) · [Chart and event export](../src/ez2rc/v2/export.py)
+The editable `.ez2rc/draft.json` retains selected candidates, alternatives, and source frames for review. The draft assigns a tap or hold start when the evidence supports a single grid position. It estimates a hold end from the midpoint of its measured range. To trace a pictured note, follow its `evidence.event_id` from the draft into `.ez2rc/artifacts/events.json`. [Draft projection](../src/ez2rc/v2/draft_projection.py)
 
 The bundled profile's tap, head, and tail timing offsets remain unverified. A head may be visible in several frames while its release falls outside the recording altogether. The source photos let a reviewer inspect which shapes were actually visible, and the overlay lets them compare draft positions with the moving notes. Edits update the draft while preserving the original automatic decision for inspection. [Bundled profile](../src/ez2rc/v2/resources/ez2on_5k_1080p_speed8.toml) · [Reviewing a v2 draft](USAGE.md#review-the-draft)
 
@@ -83,4 +67,4 @@ The bundled profile's tap, head, and tail timing offsets remain unverified. A he
 
 A run records its configuration and stage cache IDs in `.ez2rc/run.json`. With the saved capture and observation caches, `reconstruct` can repeat the inference without decoding the recording again. For example, changing only the decoder's ambiguity margin permits a comparison using the same observations, motion estimates, and fused evidence. A change to the templates or analysis interval requires fresh observations. [Run orchestration](../src/ez2rc/v2/runner.py) · [Cache identity and validation](../src/ez2rc/v2/storage.py)
 
-The regression tests check individual steps on generated inputs. The lane-decoder test enumerates all compatible selections in small candidate sets and compares their costs with the dynamic program. Timing tests check that a held display retains a time bracket and that missing measure lines preserve gaps in the count. These checks concern the behavior of the algorithms on those inputs. [Decoder tests](../tests/test_v2_decode.py) · [Time projection tests](../tests/test_v2_timing_projection.py) · [Measure-line tests](../tests/test_v2_barline_grid.py)
+The regression tests check individual steps on generated inputs. The lane-decoder test enumerates all compatible selections in small candidate sets and compares their costs with the dynamic program. Timing tests check that missing measure lines preserve gaps in the count. These checks concern the behavior of the algorithms on those inputs. [Decoder tests](../tests/test_v2_decode.py) · [Measure-line tests](../tests/test_v2_barline_grid.py)

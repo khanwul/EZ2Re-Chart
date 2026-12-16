@@ -229,7 +229,7 @@ class V2CaptureCacheTest(unittest.TestCase):
             output = root / "out"
             code, run = execute(song_path, output_root=output)
             self.assertEqual(code, 2)
-            first_chart = (run / "chart.json").read_bytes()
+            first_chart = (run.parent / "chart.png").read_bytes()
             status = json.loads((run / "run.json").read_text())
             self.assertEqual(status["status"], "partial")
             self.assertFalse(status["stages"]["observation"]["reused"])
@@ -241,12 +241,12 @@ class V2CaptureCacheTest(unittest.TestCase):
                                       observation_cache=run / "artifacts/observations")
             self.assertEqual(code, 2)
             self.assertNotEqual(again, run)
-            self.assertEqual((again / "chart.json").read_bytes(), first_chart)
+            self.assertEqual((again.parent / "chart.png").read_bytes(), first_chart)
             self.assertEqual((again / "artifacts/events.json").read_bytes(), (run / "artifacts/events.json").read_bytes())
             code, failed = execute(song_path, output_root=output)
             self.assertEqual(code, 1)
             self.assertEqual(json.loads((failed / "run.json").read_text())["status"], "failed")
-            self.assertEqual((run / "chart.json").read_bytes(), first_chart)
+            self.assertEqual((run.parent / "chart.png").read_bytes(), first_chart)
 
     def test_reconstruct_rejects_changed_media_and_templates(self):
         with tempfile.TemporaryDirectory() as tmp:

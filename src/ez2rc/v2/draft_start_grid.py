@@ -34,19 +34,18 @@ def refine_draft_starts(model, points):
     Optical ranges and continuous tail coordinates stay available separately.
     """
     fixed = {node: (beat, Fraction(0)) for node, beat in model.anchors.items()}
-    ends = {p['candidate_id']: p['result'].get('relative_beat') for p in points if p['side'] == 'end'}
+    ends = {p['candidate_id']: p['result'].get('beat_range') for p in points if p['side'] == 'end'}
     candidates = []
     for point in points:
-        if point['side'] != 'start' or point['offset'][0] != point['offset'][1] or point['beat_shift']:
+        if point['side'] != 'start':
             continue
-        spatial = point['result'].get('relative_beat')
-        ticks = grid_candidate_ticks(spatial['beat_range'], DRAFT_GRID) if spatial else None
+        ticks = grid_candidate_ticks(point['result'].get('beat_range'), DRAFT_GRID)
         if ticks:
             eligible = point['pixel_status'] == 'resolved'
             if point.get('candidate_id') in ends:
                 end = ends[point['candidate_id']]
-                eligible = bool(eligible and end and end['beat_range'] and
-                                Fraction(max(ticks), DRAFT_GRID.ticks_per_beat) < read_ratio(end['beat_range']['lower']))
+                eligible = bool(eligible and end and
+                                Fraction(max(ticks), DRAFT_GRID.ticks_per_beat) < read_ratio(end['lower']))
             candidates.append((point, sorted(ticks), eligible))
     if not any(len(ticks) > 1 for _, ticks, _ in candidates):
         return {'status': 'no_ambiguous_starts'}
@@ -57,7 +56,7 @@ def refine_draft_starts(model, points):
         for point, ticks, eligible in candidates:
             ticks = choices.get(point['id'], ticks)
             if len(ticks) == 1 and eligible:
-                value = (Fraction(ticks[0], resolution), point['offset'][0])
+                value = (Fraction(ticks[0], resolution), point['offset'])
                 node = point['node']
                 if node in fixed:
                     beat, offset = fixed[node]
@@ -75,7 +74,7 @@ def refine_draft_starts(model, points):
         for point, original, eligible in candidates:
             if len(original) == 1:
                 continue
-            node, offset = point['node'], point['offset'][0]
+            node, offset = point['node'], point['offset']
             relations = _relations(model.graph, node, fixed)
             supported = []
             for tick in choices.get(point['id'], original):
@@ -96,6 +95,6 @@ def refine_draft_starts(model, points):
             break
     for point, original, eligible in candidates:
         if point['id'] in choices:
-            point['result']['draft_start_ticks'] = choices[point['id']]
+            point['result']['shared_candidate_ticks'] = choices[point['id']]
     return {'status': 'conditional', 'fixed_coordinates': len(fixed),
             'scale_px_per_beat': [ratio(v) for v in scale]}

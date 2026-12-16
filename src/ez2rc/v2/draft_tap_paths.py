@@ -3,9 +3,8 @@ from collections import Counter, defaultdict, deque
 from fractions import Fraction
 from itertools import groupby
 
-from .contracts import ratio
+from .contracts import closed, ratio
 from .difference_constraints import ConstraintConflict, DifferenceGraph
-from .endpoint_ranges import closed
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .spatial_constraints import ConstantSpacingMap
 

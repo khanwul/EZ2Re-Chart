@@ -130,8 +130,8 @@ def main(argv=None):
             code, root = execute(args.config, output_root=args.output,
                                  cache_root=getattr(args, "cache_root", None),
                                  observation_cache=getattr(args, "observations", None),
-                                 progress=progress, picture_output=True)
-        run = read_json(root / "run.json", "ez2rc.run", schema_versions=(1, 2))
+                                 progress=progress)
+        run = read_json(root / "run.json", "ez2rc.run", schema_versions=(3,))
         result_dir = root.parent if root.name == '.ez2rc' else root
         draft_issues = run.get('draft', {}).get('timing_issues')
         if draft_issues is not None and not run['failure']:
@@ -160,13 +160,8 @@ def main(argv=None):
         if run["failure"]:
             print(f"error [{run['failure']['stage']}]: {run['failure']['message']}", file=sys.stderr)
         elif run["status"] == "partial":
-            if draft_issues is None:
-                pending = ", ".join(name for name, stage in run["stages"].items()
-                                    if stage["status"] == "pending")
-                print(f"Partial results saved; pending stages: {pending}.")
-            else:
-                for issue in draft_issues:
-                    print(issue)
+            for issue in draft_issues:
+                print(issue)
         return code
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)

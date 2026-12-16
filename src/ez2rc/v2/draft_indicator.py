@@ -5,8 +5,7 @@ import numpy as np
 
 from .barline_grid import _unbranched_rows, independent_assignments
 from .barline_pulse import _resets
-from .contracts import exact_ms, read_ratio
-from .endpoint_ranges import closed
+from .contracts import closed, exact_ms, read_ratio
 
 
 class _Line(NamedTuple):

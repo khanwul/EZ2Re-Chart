@@ -4,11 +4,10 @@ from fractions import Fraction
 from itertools import groupby
 
 from .barline_grid import _unbranched_rows, independent_assignments
-from .contracts import exact_ms, ratio, read_ratio
+from .contracts import closed, exact_ms, ratio, read_ratio
 from .difference_constraints import ConstraintConflict, DifferenceGraph
 from .draft_shape import isolated_bar
 from .draft_tap_paths import chain_position
-from .endpoint_ranges import closed
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .spatial_constraints import ConstantSpacingMap
 

@@ -45,7 +45,7 @@ class CoveredCrossingTests(unittest.TestCase):
             self.field[frame+j, :, y] = strip
 
     def infer(self):
-        return infer_barline_grid(self.obs, self.motion, '187.5', None, observed_meter=True)
+        return infer_barline_grid(self.obs, self.motion, '187.5')
 
     def assert_gap(self):
         result = self.infer()
@@ -101,8 +101,3 @@ class CoveredCrossingTests(unittest.TestCase):
         self.assertIn([2, 1], grid['barline_beats'])
         self.assertEqual(grid['uncertain_measure_spans'], [[[2, 1], [4, 1]]])
         self.assertIsNone(grid['hypotheses'][0]['assignments'][-1]['measure_index'])
-
-    def test_fixed_meter_never_uses_the_search(self):
-        grid = infer_barline_grid(self.obs, self.motion, '187.5', Fraction(1))
-        self.assertEqual(len(grid['crossing_markers']), 4)
-        self.assertFalse(any('exposed_strip' in t for t in grid['tracks']))

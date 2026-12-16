@@ -18,7 +18,6 @@ from pathlib import Path
 import numpy as np
 
 from .config import DecodeConfig, read_position_calibration
-from .contracts import Event
 from .motion import STATUS, timeline
 from .observation import template_shapes
 from .storage import Cache, CacheError, CacheWriter, canonical, digest, stage_key
@@ -1026,30 +1025,11 @@ def open_decode(path, expected_key=None):
         raise CacheError(f'invalid decode: {exc}') from exc
 
 
-def _lane_output_events(data):
-    events, pixels = [], []
-    cs = {c['id']: c for c in data['candidates']}
-    eps = {e['id']: e for e in data['endpoints']}
-    for p in data['events']:
-        selected = [cs[c] for c in p['selected_candidate_ids']]
-        endpoint_ids = {e for c in p['candidate_ids'] for e in (cs[c]['start'], cs[c]['end']) if e}
-        observations = sorted({o for e in endpoint_ids for o in eps[e]['observation_ids']})
-        reason = p['reason'] + '; video timing, independent calibration and musical origin pending'
-        events.append(Event(p['id'], p['lane'], 'ambiguous' if p['status'] == 'ambiguous' else 'incomplete',
-                            selected[0]['type'] if len(selected) == 1 else None,
-                            observation_ids=tuple(observations), candidate_ids=tuple(p['candidate_ids']),
-                            selected_cost=p['selected_cost'], alternative_cost=p['alternative_cost'], reason=reason))
-        pixels.append({**p, 'selected_intervals': selected,
-                       'alternatives': [cs[c] for c in p['candidate_ids'] if not cs[c]['selected']],
-                       'endpoints': [eps[e] for e in sorted(endpoint_ids)]})
-    return events, pixels
-
-
-def output_events(cache):
-    """Bridge pixel results to the existing, deliberately unresolved time API."""
-    events, pixels = [], []
-    for data in lanes(cache):
-        lane_events, lane_pixels = _lane_output_events(data)
-        events.extend(lane_events); pixels.extend(lane_pixels)
-        del data
-    return tuple(events), pixels
+def output_events(cache, scope=None):
+    events = [event for rows in map(lambda lane: lane['events'], lanes(cache)) for event in rows]
+    if scope is None:
+        return events
+    bounds = {row['event_id']: row for row in scope['events']}
+    return [dict(event, analysis_scope=bounds[event['id']]['scope'],
+                 hold_resolution=bounds[event['id']]['hold_resolution'])
+            for event in events if bounds[event['id']]['included']]
