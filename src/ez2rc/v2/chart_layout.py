@@ -1,4 +1,4 @@
-"""Column order and RGB colors used by both draft chart renderers."""
+"""Column order and RGB colors for the draft PNG."""
 
 COLUMN_MEASURES = 4
 COLUMN_HEIGHT = 960

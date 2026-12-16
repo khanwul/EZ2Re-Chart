@@ -128,33 +128,6 @@ class PictureTest(unittest.TestCase):
             center = (lines[beat] + lines[beat+12]) // 2
             self.assertTrue((score[center-6:center+7, 3:18] > 210).all(axis=2).any())
 
-    def test_legacy_display_phase_applies_only_to_automatic_starts(self):
-        from fractions import Fraction
-        def note(name, beat, origin='automatic', end=None):
-            return {'id':name, 'origin':origin, 'lane':0, 'start_beat':list(beat.as_integer_ratio()),
-                    'end_beat':list(end.as_integer_ratio()) if end is not None else None}
-        phase = Fraction(1, 27)
-        automatic = [note(str(i), Fraction(i)+phase) for i in range(8)]
-        automatic.append(note('hold', 8+phase+Fraction(1,1000), end=9+phase+Fraction(1,2)))
-        manual = note('manual', 10+phase, 'user_edit')
-        draft = {'metadata':{'lane_count':2}, 'bpm':'120', 'projection':{'measure_beats':[4,1]},
-                 'notes':[*automatic, manual], 'automatic':{'notes':automatic}}
-        _, score = chart_strips(draft, {})
-        cap = (score[:,44] == (232,238,247)).all(axis=1)
-        grid = score[:,85]
-        def on_line(color):
-            return np.flatnonzero((grid == color).all(axis=1) & cap & ~np.roll(cap,-1))
-        self.assertEqual(len(on_line((158,168,180))), 3)  # beats 0, 4, 8
-        self.assertEqual(len(on_line((106,118,133))), 6)
-        bars = np.flatnonzero((grid == (158,168,180)).all(axis=1))
-        zero = int(bars[-1])
-        pixels_per_beat = Fraction(zero - int(bars[-2]), 4)
-        tail_row = zero-round(pixels_per_beat*(9+phase+Fraction(1,2)))
-        self.assertTrue(cap[tail_row])
-        self.assertFalse(cap[tail_row-1])
-        self.assertTrue(cap[zero-round(pixels_per_beat*(10+phase))])
-        self.assertFalse(cap[zero-round(pixels_per_beat*10)])
-
     def test_observed_tail_before_measure_preserves_a_visible_gap(self):
         # At this scale the off-grid tail is one raster row below the line.
         # A cap painted above the endpoint would overlap the line.
@@ -339,9 +312,9 @@ class PictureTest(unittest.TestCase):
                 return main([*args, '--run', str(root)])
             self.assertEqual(run('chart'), 0)
             before = (root / IMAGE_NAME).read_bytes()
-            checksum = read_draft(path)['document_sha256']
+            snapshot = read_draft(path)
             self.assertEqual(run('choose','2','A'), 1)
-            self.assertEqual(read_draft(path)['document_sha256'], checksum)
+            self.assertEqual(read_draft(path), snapshot)
             self.assertEqual(run('choose','1','B'), 0)
             self.assertNotEqual((root / IMAGE_NAME).read_bytes(), before)
             after = read_draft(path)

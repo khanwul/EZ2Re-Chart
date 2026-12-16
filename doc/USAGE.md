@@ -67,18 +67,25 @@ For an individual note, A keeps the current choice and X removes the note. A `?`
 
 Run `uv run ez2rc overlay --run "$RUN"` and play `overlay.mp4` slowly. The pink outlines show where the draft places notes. Check unnumbered passages too, since a missed note can leave no review item. If the recording moved, pass its new path with `--video`.
 
-Use `edit` to correct an existing note or `add` for a missed note. This example adds a tap at beat 8 in lane 2.
+Use `--run` with the printed result directory, or run these commands inside it and omit `--run`. Use `open` to find note IDs and `open --alternatives` for competing candidates. CLI lane numbers start at 1.
 
 ```bash
-uv run ez2rc add "$RUN/.ez2rc/draft.json" --lane 2 --type tap --start 8 --confirm
+uv run ez2rc open --run "$RUN" --unresolved
+uv run ez2rc add --run "$RUN" --lane 2 --type tap --start 8 --confirm
+uv run ez2rc edit --run "$RUN" --id "$ID" --start '8 + 1/4' --confirm
+uv run ez2rc frame --run "$RUN" --id "$ID" --output witness.png
 ```
+
+Use `delete --id "$ID"` to remove a note and `adopt --id "$CANDIDATE"` to add an alternative. Each edit saves the current draft and redraws the chart. Use `frame --time 12.5 --output check.png` to see a frame at a recording time in seconds.
+
+You can also edit the `notes` list in `$RUN/.ez2rc/draft.json` directly. Keep IDs unique, use zero-based lanes in JSON and write beats as reduced pairs such as `[33, 4]`. A tap has a null end. A hold must end after its start. Use `null` for unknown beats and mark incomplete notes `unresolved`. Leave `automatic` and `history` intact. They preserve the initial result and CLI edits. Direct edits leave the CLI revision unchanged. Run `uv run ez2rc chart --run "$RUN"` to redraw the picture. Older drafts are upgraded on the next CLI edit.
 
 To refresh the review photos after editing or reconstructing a run, use `uv run ez2rc photos --run "$RUN"` with the result directory you want to review.
 
 ## Rerun after a change
 
 - Run **`extract`** again if the video, templates, profile, or analysis interval changes. Set `start_ms` and `end_ms` under `[input]` in `song.toml` to analyze part of the video. The end time is exclusive.
-- Use **`reconstruct`** if you change only the BPM or downstream analysis settings. Set `RUN` to the previous result directory.
+- Use **`reconstruct`** with observation versions 3 through 6 if you change only the BPM or downstream analysis settings. Set `RUN` to the previous result directory.
 
 ```bash
 uv run ez2rc reconstruct my-song/song.toml \

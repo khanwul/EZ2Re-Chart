@@ -1,6 +1,8 @@
 """The v2 user CLI accepts only versioned v2 inputs."""
 
 import argparse
+import os
+import tempfile
 from pathlib import Path
 import sys
 import shlex
@@ -8,7 +10,7 @@ import shlex
 from .progress import progress_display
 from .runner import EXIT_FAILED, execute
 from .storage import read_json
-from .draft import draft_lock, read_draft, save_draft, change_note, parse_beat, describe
+from .draft import draft_lock, saving_draft, read_draft, change_note, parse_beat, describe, beat_text
 
 
 def main(argv=None):
@@ -21,9 +23,6 @@ def main(argv=None):
     init.add_argument('--templates', type=Path, required=True, help='directory containing the six user-supplied template PNGs')
     init.add_argument('--title', default='Untitled')
     init.add_argument('--difficulty', choices=('EZ', 'NM', 'HD', 'SHD'), default='SHD')
-    review = commands.add_parser('review', help='write a local video review table')
-    review.add_argument('draft', type=Path)
-    review.add_argument('--output', type=Path, required=True)
     chart = commands.add_parser('chart', help='refresh the PNG from a saved run')
     photos = commands.add_parser('photos', help='save numbered review photos from the original video')
     photos.add_argument('--output', type=Path, help='new directory for the photos')
@@ -33,8 +32,7 @@ def main(argv=None):
     overlay.add_argument('--output', type=Path, help='new MP4 file (default: overlay.mp4)')
     overlay.add_argument('--video', type=Path, help='original recording in a new location')
     choose = commands.add_parser('choose', help='apply a numbered choice from the PNG')
-    for command in (chart, choose, photos, overlay):
-        command.add_argument('--run', type=Path, default=Path('.'), help='result directory (default: here)')
+    run_commands = [chart, choose, photos, overlay]
     choose.add_argument('number', type=int)
     choose.add_argument('letter', nargs='?', help='letter in the picture, or X to remove')
     choose.add_argument('--start', help='supply a start beat')
@@ -43,7 +41,7 @@ def main(argv=None):
     choose.add_argument('--side', choices=('start', 'end'))
     choose.add_argument('--video', type=Path, help='original recording in a new location')
     frame = commands.add_parser('frame', help='save a video witness or region as PNG')
-    frame.add_argument('draft', type=Path)
+    run_commands.append(frame)
     selection = frame.add_mutually_exclusive_group(required=True)
     selection.add_argument('--id')
     selection.add_argument('--time', type=float, help='seconds from the start of the recording')
@@ -51,13 +49,14 @@ def main(argv=None):
     frame.add_argument('--video', type=Path, help='original video in a new location; hash must match')
     frame.add_argument('--output', type=Path, required=True)
     open_command = commands.add_parser('open', help='reopen and inspect an editable draft')
-    open_command.add_argument('draft', type=Path)
+    run_commands.append(open_command)
+    open_command.add_argument('--alternatives', action='store_true', help='list competing candidate IDs')
     open_command.add_argument('--id')
     open_command.add_argument('--unresolved', action='store_true')
     open_command.add_argument('--limit', type=int, default=20)
     for name in ('add', 'edit', 'delete', 'adopt'):
         command = commands.add_parser(name, help=f'{name} a draft note and save the revision')
-        command.add_argument('draft', type=Path)
+        run_commands.append(command)
         if name != 'add':
             command.add_argument('--id', required=True)
         if name != 'delete':
@@ -66,7 +65,8 @@ def main(argv=None):
             command.add_argument('--start', help='beat as decimal or fraction; none for unknown', required=name == 'add')
             command.add_argument('--end', help='beat as decimal or fraction; none for tap or unknown')
             command.add_argument('--confirm', action='store_true', help='mark this complete note as reviewed by you')
-        command.add_argument('--output', type=Path, help='save a new file instead of updating the draft')
+    for command in run_commands:
+        command.add_argument('--run', type=Path, default=Path('.'), help='result directory (default: here)')
     for name, description in (("extract", "collect video evidence and reconstruct a chart"),
                               ("reconstruct", "reuse observation evidence without decoding video")):
         command = commands.add_parser(name, help=description)
@@ -77,9 +77,15 @@ def main(argv=None):
             command.add_argument("--cache-root", type=Path)
         else:
             command.add_argument("--observations", type=Path, required=True,
-                                 help="observation cache directory, or run/artifacts/observations")
+                                 help="observation cache directory, or RUN/.ez2rc/artifacts/observations")
     args = parser.parse_args(argv)
     try:
+        if hasattr(args, 'run'):
+            if args.run.name == '.ez2rc':
+                args.run = args.run.parent
+            draft_path = args.run / '.ez2rc' / 'draft.json'
+            if not draft_path.is_file():
+                raise ValueError('Run this command in the result directory or specify it with --run.')
         if args.command in ('chart', 'choose', 'photos', 'overlay'):
             return picture_command(args)
         if args.command == 'init':
@@ -90,29 +96,23 @@ def main(argv=None):
             print('Check the documented skin, speed and panel settings, then run:')
             print(f'ez2rc extract "{song}" --output out')
             return 0
-        if args.command == 'review':
-            from .review import write_review
-            if args.output.exists():
-                raise ValueError('review output already exists; choose a new filename')
-            write_review(args.output, read_draft(args.draft))
-            print(f'Visual review saved: {args.output}')
-            return 0
         if args.command == 'frame':
-            from .review import export_frame
+            from .photos import export_frame
             from math import isfinite
             if args.time is not None and not isfinite(args.time):
                 raise ValueError('--time must be finite')
-            stamp = export_frame(read_draft(args.draft), args.output, identity=args.id, side=args.side,
-                                 seconds=args.time, video=args.video, analysis_dir=args.draft.parent)
+            stamp = export_frame(read_draft(draft_path), args.output, identity=args.id, side=args.side,
+                                 seconds=args.time, video=args.video, analysis_dir=draft_path.parent)
             print(f'Frame {stamp.frame_id} at {stamp.timestamp_ms/1000:.3f}s: {args.output}')
             return 0
         if args.command == 'open':
             if args.limit < 1:
                 raise ValueError('--limit must be positive')
-            describe(read_draft(args.draft), identity=args.id, unresolved=args.unresolved, limit=args.limit)
+            describe(read_draft(draft_path), identity=args.id, unresolved=args.unresolved,
+                     alternatives=args.alternatives, limit=args.limit)
             return 0
         if args.command in ('add', 'edit', 'delete', 'adopt'):
-            value = read_draft(args.draft)
+            value = read_draft(draft_path)
             fields = {}
             for flag, key in (('lane', 'lane'), ('type', 'type'), ('start', 'start_beat'), ('end', 'end_beat')):
                 option = getattr(args, flag, None)
@@ -120,10 +120,8 @@ def main(argv=None):
                     fields[key] = option-1 if flag == 'lane' else parse_beat(option) if flag in ('start', 'end') else option
             edited = change_note(value, args.command, identity=getattr(args, 'id', None), fields=fields,
                                  confirm=getattr(args, 'confirm', False))
-            destination = args.output or args.draft
-            same = destination.resolve() == args.draft.resolve()
-            save_draft(destination, edited, expected_sha=value['document_sha256'] if same else None)
-            print(f"Saved draft revision {edited['revision']}: {destination}")
+            save_edit(args.run, value, edited)
+            print(f"Saved draft revision {edited['revision']}: {draft_path}")
             print(f"{args.command}: {edited['history'][-1]['id']}")
             return 0
         with progress_display(sys.stderr, enabled=not args.no_progress) as progress:
@@ -132,12 +130,9 @@ def main(argv=None):
                                  observation_cache=getattr(args, "observations", None),
                                  progress=progress)
         run = read_json(root / "run.json", "ez2rc.run", schema_versions=(3,))
-        result_dir = root.parent if root.name == '.ez2rc' else root
-        draft_issues = run.get('draft', {}).get('timing_issues')
-        if draft_issues is not None and not run['failure']:
-            print(f"Draft {run['status']}: {result_dir}")
-        else:
-            print(f"{run['status']}: {result_dir}")
+        result_dir = root.parent
+        draft_issues = run.get('draft', {}).get('timing_issues', [])
+        print(f"Draft {run['status']}: {result_dir}")
         if 'picture' in run:
             from .picture import IMAGE_NAME
             print(f"Chart image: {result_dir / IMAGE_NAME}")
@@ -152,8 +147,6 @@ def main(argv=None):
             if count:
                 print(f"cd {shlex.quote(str(result_dir))}")
                 print("ez2rc choose 1     # show choices for the first item")
-        elif 'draft' in run:
-            print(f"Editable draft saved: {root / 'draft.json'} ({run['draft']['notes']} notes; video review required).")
         for warning in run.get("warnings", []):
             print(f"warning: {warning['irregular_interval_count']} irregular frame interval(s). "
                   f"{warning['message']}", file=sys.stderr)
@@ -168,14 +161,25 @@ def main(argv=None):
         return EXIT_FAILED
 
 
+def save_edit(directory, opened, edited):
+    """Stage rendering before saving, then publish the pair under one lock."""
+    from .picture import IMAGE_NAME, write_picture
+    path = directory / '.ez2rc' / 'draft.json'
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        staged = Path(tmp) / IMAGE_NAME
+        write_picture(staged, edited)
+        with saving_draft(path, edited, expected=opened):
+            try:
+                os.replace(staged, directory / IMAGE_NAME)
+            except OSError as exc:
+                raise OSError('Edit saved. Run ez2rc chart to refresh the image.') from exc
+
+
 def picture_command(args):
-    from .picture import IMAGE_NAME, TapPlacementItem, beat_text, decide, pending_items, witness_time, write_picture
+    from .picture import IMAGE_NAME, write_picture
+    from .review import TapPlacementItem, decide, pending_items, witness_time
     directory = args.run
     path = directory / '.ez2rc' / 'draft.json'
-    if not path.is_file():
-        path = directory / 'draft.json'
-    if not path.is_file():
-        raise ValueError('Run this command in the result directory or specify it with --run.')
     image = directory / IMAGE_NAME
     if args.command == 'chart':
         with draft_lock(path):
@@ -211,7 +215,7 @@ def picture_command(args):
         raise ValueError('No pending choice has this number. Check the current chart image.')
     letter = (args.letter or 'A').upper()
     if args.frame:
-        from .review import export_frame
+        from .photos import export_frame
         note = item.frame_note(letter, args.side)
         if note is None:
             raise ValueError('Enter a choice letter shown in the chart image.')
@@ -248,6 +252,6 @@ def picture_command(args):
         return 0
     fields = {side + '_beat': parse_beat(getattr(args, side)) for side in ('start', 'end') if getattr(args, side) is not None}
     edited = decide(draft, item, letter, fields)
-    save_draft(path, edited, expected_sha=draft['document_sha256'], picture_path=image)
+    save_edit(directory, draft, edited)
     print(f'Saved {item.number}{letter}. Remaining items: {len(pending_items(edited))}. Chart: {image}')
     return 0

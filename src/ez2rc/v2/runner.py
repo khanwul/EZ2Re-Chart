@@ -13,7 +13,7 @@ import uuid
 
 from . import __version__
 from .capture import VERSION as CAPTURE_VERSION, decoder_parameters
-from .config import load_algorithm, load_profile, load_song
+from .config import load_algorithm, load_profile, load_song, profile_source
 from .contracts import Metadata, STAGES
 from .observation import collect, open_observations
 from .motion import estimate
@@ -98,7 +98,7 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
                 raise ValueError("observation settings changed; run extract to regenerate observations")
             # Reconstruct needs no video or image assets. If a profile file is
             # present, do not silently accept geometry edits against old evidence.
-            if song.profile.is_file() and file_hash(song.profile) != meta["profile_sha256"]:
+            if profile_source(song.profile).is_file() and file_hash(profile_source(song.profile)) != meta["profile_sha256"]:
                 raise ValueError("recording profile changed; run extract again")
             if song.video.is_file() and file_hash(song.video) != meta["video_sha256"]:
                 raise ValueError("video content changed; run extract again")

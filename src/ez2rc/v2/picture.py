@@ -1,14 +1,10 @@
-"""Numbered draft decisions and a standalone PNG beat chart."""
+"""Render the editable draft as a PNG beat chart."""
 from collections import defaultdict
-from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from statistics import median
 import math
 import os
-import struct
 import tempfile
-import zlib
 
 import cv2
 import numpy as np
@@ -16,176 +12,16 @@ import numpy as np
 from .chart_layout import (COLUMN_HEIGHT, COLUMN_MEASURES, KEY_COLORS, LANE_FILLS, MEASURE_RAIL,
                            chart_columns, fit_hold_columns, number_rail_width)
 from .contracts import ratio, read_ratio
-from .draft import beat_text, change_note, choose_tap_placement, start_choices
+from .draft import beat_text
+from .review import Item, TapPlacementItem, description, pending_items, witness_time
 from .measure_grid import MeasureGrid
 from .rhythm import DEFAULT_SUBDIVISIONS
 
 IMAGE_NAME = 'chart.png'
 
 
-@dataclass
-class Item:
-    number: int
-    note: dict
-    options: dict
-
-    def frame_note(self, letter, side):
-        return self.options.get(letter)
-
-    def photo_notes(self):
-        return self.options.items()
-
-
-@dataclass
-class TapPlacementItem:
-    number: int
-    placements: dict
-
-    def lines(self):
-        early, late = (self.placements[letter][0]['start_beat'] for letter in ('A', 'B'))
-        shift = read_ratio(late) - read_ratio(early)
-        yield f'#{self.number}    {len(self.placements["A"])} taps. B is {shift} beat later than A.'
-        for letter, notes in self.placements.items():
-            lanes = defaultdict(list)
-            for note in notes:
-                lanes[read_ratio(note['start_beat'])].append(note['lane'] + 1)
-            for beat in sorted(lanes):
-                numbers = ', '.join(str(lane) for lane in sorted(lanes[beat]))
-                yield f'#{self.number}{letter}    beat {beat_text(ratio(beat))}    lanes {numbers}'
-
-    def frame_note(self, letter, side):
-        notes = self.placements.get(letter)
-        if notes:
-            return next((n for n in notes if (n['evidence'].get(side or 'start') or {}).get('witnesses')),
-                        notes[0])
-
-    def photo_notes(self):
-        # Both placements refer to the same observed footprints.
-        return (('A/B', note) for note in self.placements['A'])
-
-
-def option_letter(index):
-    """A ... W, Y, Z, AA ... (X is reserved for removing a note)."""
-    alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWYZ'
-    result = ''
-    while True:
-        index, digit = divmod(index, len(alphabet))
-        result = alphabet[digit] + result
-        if not index:
-            return result
-        index -= 1
-
-
-def pending_items(draft):
-    automatic = draft['automatic']
-    by_event = defaultdict(list)
-    selected_count = defaultdict(int)
-    for row in automatic['notes']:
-        selected_count[row['evidence'].get('event_id')] += 1
-    for row in automatic['alternatives']:
-        event = row['evidence'].get('event_id')
-        if event is not None:
-            by_event[event].append(row)
-    current = {row['id']: row for row in draft['notes']}
-    pairs = draft['projection'].get('tap_placements', {})
-    if any(row != current.get(row['id']) for row in automatic['notes'] if row['id'] in pairs):
-        pairs = {}  # A manual edit breaks the group. Keep the other taps individually accessible.
-    items = {}
-    number = 0
-    group_shown = False
-    for original in automatic['notes']:
-        event = original['evidence'].get('event_id')
-        alternatives = by_event.get(event, []) if selected_count[event] == 1 else []
-        timing = draft['projection'].get('timing_choices', {}).get(original['id'], [])
-        if original['status'] != 'unresolved' and not original['issues'] and not alternatives and not timing:
-            continue
-        number += 1  # Allocate before filtering completed decisions.
-        note = current.get(original['id'])
-        if note is None or note['status'] == 'reviewed':
-            continue
-        if note['id'] in pairs:
-            if not group_shown:
-                placements = {letter: [{**current[key], 'start_beat': pair[i]} for key, pair in pairs.items()]
-                              for i, letter in enumerate(('A', 'B'))}
-                items[number] = TapPlacementItem(number, placements)
-                group_shown = True
-            continue
-        options = {'A': note}
-        for index, other in enumerate(sorted(alternatives, key=lambda r: r['id']), 1):
-            if other['id'] not in current:
-                options[option_letter(index)] = other
-        for index, beats in enumerate(timing, len(alternatives) + 1):
-            if any(beats[key] != note[key] for key in ('start_beat', 'end_beat')):
-                options[option_letter(index)] = {**note, **beats}
-        # Append grid choices after the letters already allocated to physical and timing alternatives.
-        index = len(alternatives) + len(timing) + 1
-        for candidate in list(options.values()):
-            for start in start_choices(candidate):
-                options[option_letter(index)] = {**candidate, 'start_beat': start}
-                index += 1
-        items[number] = Item(number, note, options)
-    return items
-
-
-def decide(draft, item, letter, fields):
-    if isinstance(item, TapPlacementItem):
-        if fields or letter not in item.placements:
-            raise ValueError('Choose A or B to place all taps together, or leave the item open.')
-        return choose_tap_placement(draft, letter)
-    identity = item.note['id']
-    if letter == 'X':
-        if fields:
-            raise ValueError('Omit beat values when removing a note.')
-        return change_note(draft, 'delete', identity=identity)
-    if letter not in item.options:
-        raise ValueError('Enter a choice shown in the chart image.')
-    candidate = item.options[letter]
-    for side in ('start', 'end') if candidate['type'] == 'longnote' else ('start',):
-        key = side + '_beat'
-        if fields.get(key, candidate[key]) is None:
-            raise ValueError(f'Check the position and supply the beat with --{side}.')
-    beats = {key: candidate[key] for key in ('start_beat', 'end_beat')}
-    if candidate['id'] == identity:
-        return change_note(draft, 'edit', identity=identity, fields={**beats, **fields}, confirm=True)
-    removed = change_note(draft, 'delete', identity=identity)
-    return change_note(removed, 'adopt', identity=candidate['id'], fields={**beats, **fields}, confirm=True)
-
-
-def description(note):
-    start = beat_text(note['start_beat'])
-    if note['type'] == 'tap':
-        return f'tap {start}'
-    return f'hold {start} -> {beat_text(note["end_beat"])}'
-
-
-def witness_time(note):
-    for side in ('start', 'end'):
-        witnesses = (note['evidence'].get(side) or {}).get('witnesses', [])
-        if witnesses:
-            return witnesses[0]['timestamp_ms'] / 1000
-    return None
-
-
 def label(canvas, text, x, y, color=(208, 214, 222), size=.48):
     cv2.putText(canvas, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, size, color, 1, cv2.LINE_AA)
-
-
-def _display_phase(draft):
-    """Estimate a small shared offset from independent occupied quarter-beat slots."""
-    slots = defaultdict(list)
-    for note in draft.get('automatic', {}).get('notes', ()):
-        if note['start_beat'] is not None:
-            beat = read_ratio(note['start_beat'])
-            slot = round(beat * 4)
-            slots[slot].append(beat - Fraction(slot, 4))
-    if len(slots) < 8:
-        return Fraction(0)
-    residuals = [median(values) for values in slots.values()]
-    phase = median(residuals)
-    agreeing = sum(abs(value - phase) <= Fraction(1, 96) for value in residuals)
-    if abs(phase) <= Fraction(1, 16) and agreeing * 3 >= len(slots) * 2:
-        return phase
-    return Fraction(0)
 
 
 def _start_labels(draft, grid):
@@ -225,34 +61,12 @@ def chart_strips(draft, items):
     lane_width = 36
     grid_top, grid_height = 32, COLUMN_HEIGHT
     grid_bottom = grid_top + grid_height
-    bottom_start = draft['projection'].get('default_start_reference') == 'template_bottom'
-    phase = Fraction(0) if bottom_start else _display_phase(draft)
-
-    def displayed(beat):
-        corrected = beat - phase
-        block = grid.column(corrected, COLUMN_MEASURES)
-        span = grid.boundary((block+1)*COLUMN_MEASURES) - grid.boundary(block*COLUMN_MEASURES)
-        tolerance = min(span / grid_height, Fraction(1, 96))
-        # Include straight and triplet subdivisions. Only absorb residual
-        # jitter if the correction is at most one displayed pixel.
-        for division in (1, 2, 3, 4, 6, 8, 12, 16):
-            tick = Fraction(round(corrected * division), division)
-            if abs(tick - corrected) <= tolerance:
-                return tick
-        return corrected
-
     blocks = defaultdict(list)
-    def place(note, tag='', alternative=False, grid_choice=False):
-        automatic = (note.get('origin') == 'automatic' and note.get('status') != 'reviewed'
-                     and not grid_choice)
+    def place(note, tag='', alternative=False):
         start = read_ratio(note['start_beat']) if note['start_beat'] is not None else None
         end = read_ratio(note['end_beat']) if note['end_beat'] is not None else None
         if start is None and end is None:
             return
-        if start is not None and automatic and not bottom_start:
-            display_start = displayed(start)
-            if end is None or display_start < end:
-                start = display_start
         first = grid.column(start if start is not None else end, COLUMN_MEASURES, end=start is None)
         last = grid.column(end, COLUMN_MEASURES, end=True) if start is not None and end is not None else first
         if first < last:
@@ -269,11 +83,11 @@ def chart_strips(draft, items):
         if isinstance(item, TapPlacementItem):
             for letter, notes in item.placements.items():
                 for note in notes:
-                    place(note, f'{number}{letter}', letter == 'B', grid_choice=True)
+                    place(note, f'{number}{letter}', letter == 'B')
             continue
         for letter, other in item.options.items():
             if letter != 'A':
-                place(other, f'{number}{letter}', True, grid_choice=other['id'] == item.note['id'])
+                place(other, f'{number}{letter}', True)
 
     ordered = list(chart_columns(blocks, len(grid.starts)))
     rail_width = number_rail_width(ordered, grid if grid.numbered else None)
@@ -311,8 +125,6 @@ def chart_strips(draft, items):
           14, 28, size=.7)
     label(header, 'Read upwards, then move right.' if grid.numbered else
           'Read upwards, then move right.   Scale: beats', 14, 54)
-    if phase:
-        label(header, f'Auto-start display shift: {float(-phase):+.4f} beat', 370, 54)
     yield header
 
     if ordered or legend_columns:
@@ -422,34 +234,13 @@ def chart_strips(draft, items):
 
 
 def write_picture(path, draft):
-    """Encode an RGB chart one scanline at a time, then atomically publish it."""
-    items = pending_items(draft)
+    """Publish the RGB chart only after OpenCV finishes encoding the PNG."""
     path = Path(path)
-    def chunk(stream, kind, payload):
-        stream.write(struct.pack('>I', len(payload)) + kind + payload)
-        stream.write(struct.pack('>I', zlib.crc32(payload, zlib.crc32(kind))))
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temp = Path(stream.name)
-    try:
-        with temp.open('wb') as stream:
-            stream.write(b'\x89PNG\r\n\x1a\n' + bytes(25))
-            encoder = zlib.compressobj(4)
-            height = 0
-            for strip in chart_strips(draft, items):
-                rows, width, _ = strip.shape
-                height += rows
-                scanline = np.empty(width*3+1, dtype=np.uint8)
-                scanline[0] = 0  # PNG filter type
-                for row in strip:
-                    scanline[1:] = row.reshape(-1)
-                    data = encoder.compress(scanline)
-                    if data:
-                        chunk(stream,b'IDAT',data)
-            chunk(stream,b'IDAT',encoder.flush())
-            chunk(stream,b'IEND',b'')
-            stream.seek(8)
-            chunk(stream,b'IHDR',struct.pack('>IIBBBBB',width,height,8,2,0,0,0))
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+    items = pending_items(draft)
+    chart = np.vstack(list(chart_strips(draft, items)))
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / IMAGE_NAME
+        if not cv2.imwrite(str(staged), cv2.cvtColor(chart, cv2.COLOR_RGB2BGR)):
+            raise OSError('could not encode the chart image')
+        os.replace(staged, path)
     return len(items)

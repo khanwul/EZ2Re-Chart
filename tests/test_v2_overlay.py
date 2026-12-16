@@ -83,10 +83,10 @@ class OverlayTest(unittest.TestCase):
             path = run/'draft.json'
             draft = read_draft(path)
             edited = change_note(draft, 'delete', identity=draft['notes'][0]['id'])
-            save_draft(path, edited, expected_sha=draft['document_sha256'])
+            save_draft(path, edited, expected=draft)
             log = StringIO()
             with redirect_stderr(log):
-                self.assertEqual(main(['overlay', '--run', str(run)]), 0)
+                self.assertEqual(main(['overlay', '--run', str(run.parent)]), 0)
             messages = log.getvalue()
             for stage in ('reading chart draft', 'checking the source video', 'calculating note positions', '0.0%', '100.0%',
                           '126/126 frames', 'finalizing audio and video'):
@@ -94,12 +94,12 @@ class OverlayTest(unittest.TestCase):
             self.assertNotIn('\r', messages)
             quiet_log = StringIO()
             with redirect_stderr(quiet_log):
-                self.assertEqual(main(['overlay', '--run', str(run), '--no-progress',
+                self.assertEqual(main(['overlay', '--run', str(run.parent), '--no-progress',
                                        '--output', str(root/'quiet.mp4')]), 0)
             self.assertEqual(quiet_log.getvalue(), '')
-            output = run/'overlay.mp4'
+            output = run.parent/'overlay.mp4'
             with av.open(str(root/'video.mkv')) as original, av.open(str(output)) as rendered:
                 self.assertEqual([f.pts*f.time_base for f in original.decode(video=0)],
                                  [f.pts*f.time_base for f in rendered.decode(video=0)])
-            self.assertEqual(main(['overlay', '--run', str(run)]), 1)
-            self.assertEqual(read_draft(path)['document_sha256'], edited['document_sha256'])
+            self.assertEqual(main(['overlay', '--run', str(run.parent)]), 1)
+            self.assertEqual(read_draft(path), edited)

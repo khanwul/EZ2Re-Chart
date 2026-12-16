@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 import cv2
 
 from .capture import VideoReader
-from .picture import Item, TapPlacementItem, beat_text, pending_items, witness_time
+from .draft import beat_text, validate_draft
+from .review import Item, TapPlacementItem, pending_items, witness_time
 from .storage import digest, file_hash, read_json
 from .witness_box import OUTLINE_DARK, OUTLINE_PINK, draw_outline, matched_boxes, witness_kind
 
@@ -212,3 +213,50 @@ def write_photos(destination, draft, *, video=None, analysis_dir=None, progress=
             raise ValueError('The source video changed during photo generation.')
         stage.rename(destination)
     return count, missing
+
+
+def export_frame(draft, output, *, identity=None, side='start', seconds=None, video=None, analysis_dir=None):
+    validate_draft(draft)
+    source = Path(video or draft['source']['video'])
+    if file_hash(source) != draft['source']['video_sha256']:
+        raise ValueError('video content does not match this draft')
+    frame_id, corners = None, None
+    if identity is not None:
+        row = next((n for n in draft['notes'] + draft['automatic']['alternatives'] if n['id'] == identity), None)
+        if row is None:
+            raise ValueError('unknown note ID')
+        point = row['evidence'].get(side)
+        if not point or not point['witnesses']:
+            raise ValueError('no video witness for this endpoint; use --time to inspect a region')
+        witness = point['witnesses'][0]
+        offset = draft['source'].get('alignment_offset_px')
+        if offset is None:
+            raise ValueError('draft has no source alignment; regenerate it or use --time to inspect the video')
+        original_type = next((n['type'] for group in ('notes', 'alternatives')
+                              for n in draft['automatic'][group] if n['id'] == identity), row['type'])
+        kind = witness_kind(original_type, side)
+        boxes = matched_boxes([(witness, kind)], draft, analysis_dir)
+        box = boxes.get((witness.get('observation_id'), kind))
+        if box is None:
+            raise ValueError('no matched note size available; use --time to view the original frame')
+        x, y, width, height = box
+        x, y = x + offset[0], y + offset[1]
+        corners = ((x, y), (x+width-1, y+height-1))
+        frame_id = witness['frame_id']
+    elif seconds is None or seconds < 0:
+        raise ValueError('supply a note ID or a nonnegative --time in seconds')
+    output = Path(output)
+    if output.exists():
+        raise ValueError(f'preview output already exists: {output}')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    for frame in VideoReader(source, timestamp_policy=draft['source'].get('timestamp_policy', 'strict')):
+        if (frame_id is not None and frame.stamp.frame_id == frame_id
+                or frame_id is None and frame.stamp.timestamp_ms >= seconds*1000):
+            if corners is not None:
+                draw_outline(frame.bgr, *corners, kind)
+            ok, encoded = cv2.imencode('.png', frame.bgr)
+            if not ok:
+                raise ValueError('cannot encode preview PNG')
+            output.write_bytes(encoded.tobytes())
+            return frame.stamp
+    raise ValueError('requested frame is outside the video')

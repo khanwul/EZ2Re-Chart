@@ -1,4 +1,4 @@
-"""Portable editable drafts with atomic saves and replayable user changes."""
+"""Editable drafts with independent automatic results and CLI edit history."""
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -6,13 +6,12 @@ from fractions import Fraction
 import json
 import os
 import re
-import tempfile
 from pathlib import Path
 import uuid
 
 from .contracts import Metadata, decimal_bpm, read_ratio, ratio
 from .rhythm import DRAFT_GRID
-from .storage import digest, read_json, write_json
+from .storage import read_json, write_json
 
 
 def _note(row, lane_count):
@@ -41,9 +40,9 @@ def _note(row, lane_count):
         raise ValueError('invalid note evidence or issues')
 
 
-def _validated_document_hash(value):
+def validate_draft(value):
     try:
-        if value['format'] != 'ez2rc.draft' or type(value['schema_version']) is not int or value['schema_version'] != 1:
+        if value['format'] != 'ez2rc.draft' or type(value['schema_version']) is not int or value['schema_version'] != 2:
             raise ValueError('unsupported draft schema')
         metadata = Metadata(**value['metadata'])
         decimal_bpm(value['bpm'])
@@ -57,14 +56,14 @@ def _validated_document_hash(value):
             raise ValueError('duplicate automatic candidate ID')
         for row in rows + value['notes']:
             _note(row, metadata.lane_count)
-        replay = {r['id']: r for r in automatic['notes']}
+        originals = {r['id']: r for r in automatic['notes']}
         if 'tap_placements' in value['projection']:
             placements = value['projection']['tap_placements']
             if not isinstance(placements, dict) or len(placements) < 2:
                 raise ValueError('a placement needs at least two taps')
             shifts = set()
             for identity, pair in placements.items():
-                note = replay.get(identity)
+                note = originals.get(identity)
                 if (not note or note['type'] != 'tap' or note['start_beat'] is not None
                         or not isinstance(pair, list) or len(pair) != 2):
                     raise ValueError('invalid placement for an unplaced automatic tap')
@@ -72,40 +71,19 @@ def _validated_document_hash(value):
                 shifts.add(late - early)
             if len(shifts) != 1 or min(shifts) <= 0:
                 raise ValueError('tap placements must have one positive beat shift')
-        for change in value['history']:
-            identity, before, after = change['id'], change['before'], change['after']
-            if replay.get(identity) != before or before is None and after is None:
-                raise ValueError('edit history does not match its previous note')
-            if after is None:
-                del replay[identity]
-            else:
-                _note(after, metadata.lane_count)
-                if after['id'] != identity:
-                    raise ValueError('edited note identity mismatch')
-                replay[identity] = after
-        current = {r['id']: r for r in value['notes']}
-        if len(current) != len(value['notes']) or current != replay:
-            raise ValueError('saved notes disagree with edit history')
-        return digest({k: v for k, v in value.items() if k != 'document_sha256'})
+        if len({r['id'] for r in value['notes']}) != len(value['notes']):
+            raise ValueError('duplicate draft note ID')
+        if not isinstance(value['history'], list) or not all(
+                isinstance(c, dict) and {'id', 'action', 'before', 'after'} <= c.keys() for c in value['history']):
+            raise ValueError('invalid edit history')
+        return value
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f'invalid draft: {exc}') from exc
 
 
-def validate_draft(value):
-    checksum = _validated_document_hash(value)
-    if value.get('document_sha256') != checksum:
-        raise ValueError('draft checksum mismatch; use the editing commands to change notes')
-    return value
-
-
-def seal(value):
-    value['document_sha256'] = _validated_document_hash(value)
-    return value
-
-
 def create_draft(projection, metadata, bpm, source):
     notes, alternatives = deepcopy(projection['notes']), deepcopy(projection['alternatives'])
-    return seal({'format': 'ez2rc.draft', 'schema_version': 1, 'status': 'draft',
+    return validate_draft({'format': 'ez2rc.draft', 'schema_version': 2, 'status': 'draft',
                  'metadata': metadata, 'bpm': bpm, 'source': source,
                  'projection': {k: v for k, v in projection.items() if k not in ('notes', 'alternatives')},
                  'automatic': {'notes': notes, 'alternatives': alternatives},
@@ -113,7 +91,11 @@ def create_draft(projection, metadata, bpm, source):
 
 
 def read_draft(path):
-    return validate_draft(read_json(Path(path), 'ez2rc.draft'))
+    value = read_json(Path(path), 'ez2rc.draft', schema_versions=(1, 2))
+    if value['schema_version'] == 1:
+        value.pop('document_sha256', None)
+        value['schema_version'] = 2
+    return validate_draft(value)
 
 
 @contextmanager
@@ -130,32 +112,24 @@ def draft_lock(path):
         lock.unlink()
 
 
-def save_draft(path, value, *, expected_sha=None, picture_path=None):
-    """Lock and compare before replacing; failed writes preserve the old file."""
-    validate_draft(value)
+@contextmanager
+def saving_draft(path, value, *, expected=None):
+    """Compare the last opened snapshot under lock, then replace atomically."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with draft_lock(path):
-        if expected_sha is None:
+        if expected is None:
             if path.exists():
                 raise ValueError(f'output already exists: {path}')
-        elif not path.is_file() or read_draft(path)['document_sha256'] != expected_sha:
-            raise ValueError('draft changed since it was opened; reopen before saving')
-        if picture_path is None and path.name == 'draft.json' and path.parent.name == '.ez2rc' and expected_sha:
-            from .picture import IMAGE_NAME
-            picture_path = path.parent.parent / IMAGE_NAME
-        if picture_path is None:
-            write_json(path, value)
-        else:
-            from .picture import write_picture
-            with tempfile.TemporaryDirectory(dir=picture_path.parent) as tmp:
-                staged = Path(tmp) / 'chart.png'
-                write_picture(staged, value)
-                write_json(path, value)
-                try:
-                    os.replace(staged, picture_path)
-                except OSError as exc:
-                    raise OSError('Your choice was saved. Run ez2rc chart to refresh the image.') from exc
+        elif not path.is_file() or read_draft(path) != expected:
+            raise ValueError('draft changed since it was opened. Reopen before saving.')
+        write_json(path, validate_draft(value))
+        yield
+
+
+def save_draft(path, value, *, expected=None):
+    with saving_draft(path, value, expected=expected):
+        pass
 
 
 def beat_text(value):
@@ -200,7 +174,7 @@ def change_note(value, action, *, identity=None, fields=None, confirm=False):
     current = {r['id']: r for r in result['notes']}
     _apply_change(result, current, action, identity, fields, confirm)
     result['notes'] = list(current.values())
-    return seal(result)
+    return validate_draft(result)
 
 
 def choose_tap_placement(value, letter):
@@ -216,7 +190,7 @@ def choose_tap_placement(value, letter):
         _apply_change(result, current, 'edit', identity, {'start_beat': pair[index]}, True)
         result['history'][-1]['tap_placement'] = letter
     result['notes'] = list(current.values())
-    return seal(result)
+    return validate_draft(result)
 
 
 def _apply_change(result, current, action, identity, fields, confirm):
@@ -259,9 +233,9 @@ def _apply_change(result, current, action, identity, fields, confirm):
     result['revision'] += 1
 
 
-def describe(value, *, identity=None, unresolved=False, limit=20):
+def describe(value, *, identity=None, unresolved=False, alternatives=False, limit=20):
     validate_draft(value)
-    rows = value['notes']
+    rows = value['automatic']['alternatives'] if alternatives else value['notes']
     print(f"{value['metadata']['title']}: draft revision {value['revision']}; {len(rows)} notes, "
           f"{sum(r['status'] == 'unresolved' for r in rows)} unresolved, "
           f"{sum(r['status'] == 'reviewed' for r in rows)} reviewed")

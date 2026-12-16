@@ -321,8 +321,15 @@ def load_algorithm(path: Path | None) -> AlgorithmConfig:
     return AlgorithmConfig(**{k: v for k, v in data.items() if k != "schema_version"})
 
 
+def profile_source(path: Path) -> Path:
+    # Resolve template paths against the project even for the bundled preset.
+    if not path.exists() and path.parent.name == 'profiles' and path.name == 'ez2on_5k_1080p_speed8.toml':
+        return Path(__file__).parent / 'resources' / path.name
+    return path
+
+
 def load_profile(path: Path) -> Profile:
-    data, source_sha256 = _load_toml_with_hash(path)
+    data, source_sha256 = _load_toml_with_hash(profile_source(path))
     data = table(data, {"schema_version", "id", "game", "mode", "resolution",
                  "judge_y", "effect_top", "beat_roi", "alignment", "calibration", "position_calibration", "draft_offsets_px", "draft_localization_error_px", "expected_fps", "lanes"},
                  {"id", "game", "mode", "resolution", "judge_y", "effect_top", "beat_roi",

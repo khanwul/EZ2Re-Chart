@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from ez2rc.v2.cli import main
-from ez2rc.v2.draft import (change_note, create_draft, read_draft, save_draft, seal, describe)
+from ez2rc.v2.draft import (change_note, create_draft, read_draft, save_draft, validate_draft, describe)
 from ez2rc.v2.observation import open_observations
 from ez2rc.v2.runner import execute
 from ez2rc.v2.storage import CacheWriter
@@ -39,8 +39,7 @@ class DraftTest(unittest.TestCase):
     def test_grid_starts_preserve_measurements_and_expose_all_choices(self):
         from ez2rc.v2.draft import beat_text, parse_beat
         from ez2rc.v2.draft_projection import apply_start_grid
-        from ez2rc.v2.picture import decide, pending_items
-        from ez2rc.v2.review import write_review
+        from ez2rc.v2.review import decide, pending_items
         from test_v2_rhythm import domain
 
         # The start range straddles ticks 3 and 4 above beat two.
@@ -83,9 +82,6 @@ class DraftTest(unittest.TestCase):
         choices = items[1].options
         self.assertEqual([n['start_beat'] for n in choices.values()], [None, [129, 64], [97, 48]])
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'review.html'
-            write_review(path, draft)
-            self.assertIn('2 + 1/64 or 2 + 1/48', path.read_text())
             chosen = decide(draft, items[1], 'C', {})
             path = Path(tmp) / 'draft.json'
             save_draft(path, chosen)
@@ -156,7 +152,7 @@ class DraftTest(unittest.TestCase):
             self.assertTrue((run.parent/'chart.png').is_file())
 
     def test_frame_marker_uses_original_video_coordinates_after_alignment_and_edit(self):
-        from ez2rc.v2.review import export_frame
+        from ez2rc.v2.photos import export_frame
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = marked_video(root, translated=(3, 5))
@@ -195,7 +191,7 @@ class DraftTest(unittest.TestCase):
             # Older drafts cannot safely assume a missing alignment is zero.
             legacy = deepcopy(draft)
             del legacy['source']['alignment_offset_px']
-            seal(legacy)
+            validate_draft(legacy)
             with self.assertRaisesRegex(ValueError, 'no source alignment'):
                 export_frame(legacy, root/'legacy.png', identity=original['id'])
             export_frame(legacy, root/'legacy-raw.png', seconds=witness['timestamp_ms']/1000)
@@ -222,16 +218,16 @@ class DraftTest(unittest.TestCase):
             save_draft(path, original)
             added = change_note(read_draft(path), 'add', fields={
                 'lane': 4, 'type': 'longnote', 'start_beat': [7, 3], 'end_beat': [25, 8]})
-            save_draft(path, added, expected_sha=original['document_sha256'])
+            save_draft(path, added, expected=original)
             identity = added['notes'][0]['id']
             updated = change_note(read_draft(path), 'edit', identity=identity,
                                   fields={'lane': 1, 'start_beat': [5, 2]}, confirm=True)
-            save_draft(path, updated, expected_sha=added['document_sha256'])
+            save_draft(path, updated, expected=added)
             self.assertEqual(read_draft(path), updated)
             self.assertEqual(updated['notes'][0]['status'], 'reviewed')
             self.assertEqual(updated['history'][1]['before'], added['notes'][0])
             deleted = change_note(updated, 'delete', identity=identity)
-            save_draft(path, deleted, expected_sha=updated['document_sha256'])
+            save_draft(path, deleted, expected=updated)
             self.assertEqual(read_draft(path)['notes'], [])
             self.assertEqual(len(read_draft(path)['history']), 3)
 
@@ -249,19 +245,45 @@ class DraftTest(unittest.TestCase):
                 change_note(original, 'edit', identity=identity, fields={'start_beat': None}, confirm=True)
             edited = change_note(original, 'edit', identity=identity, fields={'lane': 3})
             with self.assertRaisesRegex(ValueError, 'changed'):
-                save_draft(path, edited, expected_sha='0'*64)
+                save_draft(path, edited, expected={})
             with patch('ez2rc.v2.storage.os.replace', side_effect=OSError('disk error')):
                 with self.assertRaises(OSError):
-                    save_draft(path, edited, expected_sha=original['document_sha256'])
+                    save_draft(path, edited, expected=original)
             self.assertEqual(read_draft(path), original)
             self.assertFalse(path.with_name('.draft.json.lock').exists())
-            corrupt = deepcopy(original)
-            corrupt['notes'][0]['lane'] = 3
-            with self.assertRaisesRegex(ValueError, 'history'):
-                seal(corrupt)
+            direct = deepcopy(original)
+            direct['notes'][0]['lane'] = 3
+            path.write_text(json.dumps(direct))
+            self.assertEqual(read_draft(path), direct)
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                save_draft(path, edited, expected=original)
+            direct['notes'].append(direct['notes'][0])
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                validate_draft(direct)
+
+    def test_legacy_edited_draft_and_direct_edits_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root/'.ez2rc/draft.json'
+            path.parent.mkdir()
+            original = change_note(empty_draft(), 'add', fields={'start_beat': [1, 3]})
+            legacy = dict(original, schema_version=1, document_sha256='old digest')
+            legacy['notes'][0]['start_beat'] = [2, 3]
+            path.write_text(json.dumps(legacy))
+            with patch('builtins.print'):
+                self.assertEqual(main(['edit', '--run', str(root), '--id', original['notes'][0]['id'],
+                                       '--lane', '2']), 0)
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved['schema_version'], 2)
+            self.assertNotIn('document_sha256', saved)
+            self.assertEqual(saved['automatic'], original['automatic'])
+            self.assertEqual(saved['history'][0], original['history'][0])
+            self.assertEqual(saved['history'][1]['before']['start_beat'], [2, 3])
+            self.assertEqual(saved['notes'][0]['lane'], 1)
+            self.assertTrue((root/'chart.png').is_file())
 
     def test_new_video_draft_and_cli_edit_reopen_with_original_video_witness(self):
-        from ez2rc.v2.review import export_frame, write_review
+        from ez2rc.v2.photos import export_frame
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = marked_video(root, longnotes=True)
@@ -294,10 +316,10 @@ class DraftTest(unittest.TestCase):
             self.assertTrue(draft['projection']['unprocessed_motion'])
             identity = longs[0]['id']
             with patch('builtins.print'):
-                self.assertEqual(main(['edit', str(path), '--id', identity, '--lane', '2',
+                self.assertEqual(main(['edit', '--run', str(run.parent), '--id', identity, '--lane', '2',
                                        '--start', '1/3', '--end', '8/3', '--confirm']), 0)
-                self.assertEqual(main(['open', str(path), '--id', identity]), 0)
-                self.assertEqual(main(['add', str(path), '--lane', '2', '--type', 'tap', '--start', '10']), 0)
+                self.assertEqual(main(['open', '--run', str(run.parent), '--id', identity]), 0)
+                self.assertEqual(main(['add', '--run', str(run.parent), '--lane', '2', '--type', 'tap', '--start', '10']), 0)
             edited = read_draft(path)
             self.assertEqual(edited['automatic'], draft['automatic'])
             note = next(n for n in edited['notes'] if n['id'] == identity)
@@ -305,8 +327,6 @@ class DraftTest(unittest.TestCase):
             self.assertEqual(note['end_beat'], [8, 3])
             export_frame(edited, root/'witness.png', identity=identity)
             self.assertTrue((root/'witness.png').is_file())
-            write_review(root/'review.html', edited)
-            self.assertIn(identity, (root/'review.html').read_text())
             # Reconstruction is a new automatic result and cannot overwrite a
             # user's revised draft, even when evidence caches are reused.
             _, again = execute(song, output_root=root/'out', observation_cache=run/'artifacts/observations')
