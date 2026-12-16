@@ -16,7 +16,7 @@ from .motion import STATUS, timeline
 from .reference import phase_candidates
 
 VERSION = 'first-barline-grid-3'
-OBSERVED_METER_VERSION = 'observed-barline-beats-7'
+OBSERVED_METER_VERSION = 'observed-barline-beats-8'
 
 
 def reconcile_cycles(hypotheses, marker_ids, measure):
@@ -372,8 +372,9 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
                     a = next(r for r in reversed(rows) if r['visible_range_px'][1] < center)
                     b = next(r for r in rows if r['visible_range_px'][0] > center)
                     markers.append(_marker(track['id'], rows, a, b, center, times_by_frame))
-                    positions[track['id']] = read_ratio(track['exposed_strip']['beat'])
-                    basis[track['id']] = 'exposed_strip'
+                    kind = 'covered_seams' if 'covered_seams' in track else 'exposed_strip'
+                    positions[track['id']] = read_ratio(track[kind]['beat'])
+                    basis[track['id']] = kind
                 result['tracks'].extend(additions)
                 markers.sort(key=lambda m: m['timestamp_interval_ms'])
                 hypotheses, gaps, unplaced, reasons = _measure_layout(markers, positions)
@@ -412,7 +413,7 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
 
 def independent_assignments(hypothesis):
     # Recovered draft boundaries must never feed back as independent anchors.
-    recovered = ('measured_line_spacing', 'local_crossing_clock', 'indicator_pulse', 'exposed_strip')
+    recovered = ('measured_line_spacing', 'local_crossing_clock', 'indicator_pulse', 'exposed_strip', 'covered_seams')
     return [r for r in hypothesis['assignments'] if r.get('basis') not in recovered]
 
 

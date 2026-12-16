@@ -1,9 +1,10 @@
-"""Detect a narrow exposed strip of a measure line below a full-width chord."""
+"""Detect measure lines in exposed strips and at the seams between holds."""
 from collections import defaultdict
 
 import numpy as np
 
 from .barline_pulse import pulse_bracket
+from .barline_seams import adjacent_lanes, capture_phase, reference_peaks, seam_peaks, seam_sweep
 from .barline_spacing import measured_steps, spatial_crossings
 from .contracts import ratio, read_ratio
 
@@ -85,11 +86,13 @@ def _sweep(samples, reference, edge, top, center, times, speed):
 
 def _sample(observations, tracks, labels, spans, top, bottom, params):
     exposed, samples = defaultdict(list), defaultdict(list)
+    references, seams = defaultdict(dict), defaultdict(list)
+    adjacent = adjacent_lanes(observations.manifest['metadata']['profile']['lanes'])
     anchors, targets = defaultdict(list), {}
     for key in labels:
         for row in tracks[key]:
             if not row.get('association_conflict'):
-                anchors[row['frame_id']].append((key, int(row['y_px'])-top))
+                anchors[row['frame_id']].append((key, row['y_px']-top))
     for a, b in spans:
         for f in range(tracks[a][-1]['frame_id']+1, tracks[b][0]['frame_id']):
             targets[f] = a, b
@@ -98,15 +101,69 @@ def _sample(observations, tracks, labels, spans, top, bottom, params):
             f = int(frame)
             if f in anchors or f in targets:
                 field = chunk['projection'][index, :, :bottom-top].astype(float)
+                sides = chunk['lane_sides'][index, :, :bottom-top] if adjacent and 'lane_sides' in chunk else None
                 for key, y in anchors.get(f, ()):
-                    data = _exposed_profile(field, y, params['brightness_threshold'], params['edge_threshold'])
+                    if sides is not None:
+                        for column, contrast in reference_peaks(field, sides, y, params):
+                            references[column, key][f] = contrast
+                    data = _exposed_profile(field, int(y), params['brightness_threshold'], params['edge_threshold'])
                     if data is not None:
                         exposed[key].append(data)
                 if f in targets:
                     matches = _strip(field, params)
                     if matches:
                         samples[targets[f]].append((f, matches))
-    return exposed, samples
+                    if sides is not None:
+                        peaks = seam_peaks(field, sides, params)
+                        if peaks:
+                            seams[targets[f]].append((f, peaks))
+    return exposed, samples, references, seams
+
+
+def _detections(profiles, strips, references, seams, edge, top, center, times, speed):
+    signature = _signature(profiles, edge)
+    if signature:
+        reference, sources = signature
+        for pair, points in strips.items():
+            result = _sweep(points, reference, edge, top, center, times, speed)
+            if result:
+                rows, counts = result
+                yield pair, 'exposed_strip', rows, dict(reference_lines=sources, reference_contrast=reference.tolist(),
+                                                        strong_frames=counts)
+    for pair, samples in seams.items():
+        result = seam_sweep(samples, references, pair, top, center, times, speed)
+        if result:
+            rows, evidence = result
+            yield pair, 'covered_seams', rows, evidence
+
+
+def _compatible(group, times, period, scale):
+    # Two different kinds of crossing may share the same independent
+    # brackets. Their resets and the order of the sweeps must agree.
+    if len(group) < 2:
+        return True
+    order = sorted(group, key=lambda item: item[0])
+    for (a, rows, _), (b, other, _) in zip(order, order[1:]):
+        if a >= b or rows[-1]['frame_id'] >= other[0]['frame_id']:
+            return False
+    low, high = [], []
+    for beat, _, pulse in group:
+        crossing = pulse['crossings'][1]
+        f, k = crossing['frame_id'], crossing['cycle']
+        low.append(times[f-1]-k*period)
+        high.append(times[f]-k*period)
+    if max(low) > min(high):
+        return False
+    for s in scale:
+        bounds = []
+        for beat, _, pulse in group:
+            crossing = pulse['crossings'][1]
+            lo, hi = map(read_ratio, crossing['height_px'])
+            shift = (crossing['cycle']-beat)*s
+            bounds.append((lo-shift, hi-shift))
+        if max(a for a, _ in bounds) > min(b for _, b in bounds):
+            return False
+    return True
 
 
 def covered_crossings(observations, movement, clock, tracks, markers, independent, assignments,
@@ -125,12 +182,11 @@ def covered_crossings(observations, movement, clock, tracks, markers, independen
     if not spans:
         return []
     by_id = {t['id']: t['observations'] for t in tracks}
-    exposed, samples = _sample(observations, by_id, labels, spans, top, bottom, params)
-    signature = _signature(exposed, edge)
-    if not signature or not samples:
-        return []
-    reference, sources = signature
     speed = movement.manifest['key']['parameters']['max_speed_px_per_ms']
+    samples = _sample(observations, by_id, labels, spans, top, bottom, params)
+    detections = list(_detections(*samples, edge, top, center, times, speed))
+    if not detections:
+        return []
     scroll = dict(zip(map(int, clock['frame_id']), map(float, clock['scroll_px'])))
     steps = measured_steps(movement)
     _, base = spatial_crossings(tracks, independent, [], steps, scroll)
@@ -138,24 +194,27 @@ def covered_crossings(observations, movement, clock, tracks, markers, independen
         return []
     scale = tuple(map(read_ratio, base['scale_px_per_beat']))
     additions, proposed, fits = [], [], []
-    for (a, b), points in samples.items():
-        result = _sweep(points, reference, edge, top, center, times, speed)
-        if not result:
-            continue
-        rows, counts = result
+    groups = defaultdict(list)
+    for (a, b), kind, rows, evidence in detections:
         anchors = read_ratio(labels[a]), read_ratio(labels[b])
-        placement = pulse_bracket([by_id[a], rows, by_id[b]], anchors, period, center, times, lights, scale)
+        sweeps = [by_id[a], rows, by_id[b]]
+        placement = pulse_bracket(sweeps, anchors, period, center, times, lights, scale)
         if not placement:
             continue
         beat, pulse = placement
+        if kind == 'covered_seams':
+            phase = capture_phase(sweeps, (anchors[0], beat, anchors[1]), period, times, scale)
+            if not phase:
+                continue
+            evidence.update(frame_phase_px=phase, scale_px_per_beat=list(map(ratio, scale)))
+        groups[a, b].append((beat, rows, pulse))
         identity = f'barline:{len(tracks) + len(additions)}'
         for row in rows:
             f = row['frame_id']
             row.update(timestamp_ms=float(times[f]), q_px=scroll[f]+profile['judge_y']-row['y_px'])
-        evidence = dict(anchors=[a, b], reference_lines=sources, reference_contrast=reference.tolist(),
-                        strong_frames=counts, indicator_pulse=pulse, beat=ratio(beat))
+        evidence.update(anchors=[a, b], indicator_pulse=pulse, beat=ratio(beat))
         additions.append(dict(id=identity, observations=rows, association_conflict=False,
-                              reasons=[], exposed_strip=evidence))
+                              reasons=[], **{kind: evidence}))
         proposed.append(dict(marker_id=identity, beat=ratio(beat)))
         fits.append(tuple(map(read_ratio, pulse['scale_px_per_beat'])))
     if not additions:
@@ -168,4 +227,7 @@ def covered_crossings(observations, movement, clock, tracks, markers, independen
     # when it supplies no bound through the motion graph.
     fits.extend(tuple(map(read_ratio, interval)) for interval in pulse_scales)
     fits.append(tuple(map(read_ratio, joint['scale_px_per_beat'])))
-    return additions if max(lo for lo, _ in fits) <= min(hi for _, hi in fits) else []
+    common = max(lo for lo, _ in fits), min(hi for _, hi in fits)
+    if common[0] > common[1] or any(not _compatible(g, times, period, common) for g in groups.values()):
+        return []
+    return additions
