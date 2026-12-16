@@ -6,6 +6,7 @@ from itertools import combinations
 from .barline_grid import _unbranched_rows, independent_assignments
 from .contracts import exact_ms, ratio, read_ratio
 from .draft_indicator import color_ranges, numbered_sweeps
+from .draft_tap_clock import check_translation
 from .draft_tap_sweeps import read_sweeps
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .spatial_constraints import intersect_scale
@@ -155,8 +156,13 @@ def confirm_color_taps(notes, placements, targets, neighbors, observations, shap
         beats, evidence = fit
         translated = keys == choices
         if translated:
-            if not any(all(read_ratio(placements[k][j]) == beats[k] for k in keys) for j in (0, 1)):
+            references = [line for line in lines if line.name in calibration['reference_lines']]
+            spatial_scale = tuple(map(read_ratio, evidence['scale_px_per_beat']))
+            clock = check_translation(group, placements, beats, references, times,
+                                      barlines['bpm'], scale, error, spatial_scale)
+            if not clock:
                 continue
+            evidence['capture_clock'] = clock
         elif any(read_ratio(wanted[k]['start_beat']) != beats[k] for k in keys):
             continue
         for key in keys:

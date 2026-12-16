@@ -115,6 +115,22 @@ class PlacementTest(unittest.TestCase):
             notes[0]['start_beat'] = [35, 1]
         if bad == 'mixed':
             alternatives['a'].reverse()
+        if bad == 'swapped':
+            for pair in alternatives.values():
+                pair.reverse()
+        if bad in ('dimming', 'both'):
+            # A local change along the ramp mimics a later optical position.
+            for f in range(780, 803):
+                colors[f] = [a-b for a, b in zip(colors[f], (1.25, 5, 3.75))]
+        if bad == 'clock':
+            for f in range(780, 803):
+                times[f] += 12
+        if bad == 'both':
+            for f in range(780, 803):
+                times[f] += 500/32
+        if bad == 'quantized':
+            for f in times:
+                times[f] += .3 if f % 2 else -.3
         if bad == 'short':
             for key in list(requests)[:4]:
                 del requests[key]
@@ -143,6 +159,31 @@ class PlacementTest(unittest.TestCase):
         for note in notes:
             self.assertEqual(note['issues'], [])
             self.assertEqual(note['evidence']['tap_phase']['prior_placements'][0], note['start_beat'])
+
+    def test_translation_must_also_fit_the_capture_clock(self):
+        for reason in ('dimming', 'clock', 'both'):
+            with self.subTest(reason=reason):
+                notes, choices = self.run_case(bad=reason)
+                self.assertIsNotNone(choices)
+                self.assertEqual(set(choices), {'a', 'b'})
+                self.assertTrue(all(n['start_beat'] is None and n['issues'] for n in notes))
+                self.assertFalse(any('tap_phase' in n['evidence'] for n in notes))
+
+    def test_small_variations_in_frame_spacing_preserve_the_supported_choice(self):
+        notes, choices = self.run_case(bad='quantized')
+        self.assertIsNone(choices)
+        self.assertEqual([n['start_beat'] for n in notes], [[34, 1], [137, 4]])
+
+    def test_either_choice_can_satisfy_both_checks(self):
+        notes, choices = self.run_case(bad='swapped')
+        self.assertIsNone(choices)
+        for note in notes:
+            check = note['evidence']['tap_phase']
+            self.assertEqual(check['prior_placements'][1], note['start_beat'])
+            self.assertGreater(check['capture_clock']['window_count'], 0)
+            low, high = map(read_ratio, check['capture_clock']['scale_px_per_beat'])
+            self.assertLessEqual(low, 520)
+            self.assertGreaterEqual(high, 520)
 
     def test_no_partial_selection_from_mixed_or_incomplete_evidence(self):
         for reason in ('mixed', 'short', 'legacy', 'effect'):
