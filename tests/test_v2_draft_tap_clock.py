@@ -6,7 +6,7 @@ from random import Random
 from types import SimpleNamespace
 import unittest
 
-from ez2rc.v2.draft_tap_clock import _common_scale, _windows, check_translation
+from ez2rc.v2.draft_color_taps import _common_scale, _windows, check_translation
 from ez2rc.v2.spatial_constraints import intersect_scale
 
 

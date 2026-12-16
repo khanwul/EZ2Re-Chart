@@ -38,7 +38,7 @@ def thin_rows(projection, top, bottom, parameters):
     return rows
 
 
-def _unbranched_rows(track):
+def unbranched_rows(track):
     # A branch ends the track. Its uncontested interior can still contain an
     # entire crossing, without assigning either side of the disputed link.
     return [row for row in track['observations'] if not row.get('association_conflict')]
@@ -215,7 +215,7 @@ def infer_barline_grid(observations, movement, bpm):
         raise ValueError('barline frame coverage differs from motion')
     markers = []
     for track in result['tracks']:
-        rows = _unbranched_rows(track)
+        rows = unbranched_rows(track)
         if not rows:
             track['reasons'] = ['association_conflict', 'crossing_not_unique_or_unobserved']
             continue
@@ -282,7 +282,7 @@ def infer_barline_grid(observations, movement, bpm):
     tracks = {t['id']:t for t in result['tracks']}
     continuous_from_zero = bool(len(frame_ids) and frame_ids[0] == 0 and np.all(np.diff(frame_ids) == 1))
     for hypothesis in hypotheses:
-        first = _unbranched_rows(tracks[hypothesis['first_marker_id']])[0]
+        first = unbranched_rows(tracks[hypothesis['first_marker_id']])[0]
         index = int(np.searchsorted(frame_ids, first['frame_id']))
         dt = float(clock['timestamp_ms'][index]-clock['timestamp_ms'][index-1]) if index else 0.
         leading = (continuous_from_zero and index>0 and first['frame_id']==first_detection
@@ -311,5 +311,5 @@ def numbered_rows(result):
     if result['status'] != 'supported' or len(result['hypotheses']) != 1:
         return {}
     tracks = {t['id']: t for t in result['tracks']}
-    return {row['marker_id']: (read_ratio(row['beat']), _unbranched_rows(tracks[row['marker_id']]))
+    return {row['marker_id']: (read_ratio(row['beat']), unbranched_rows(tracks[row['marker_id']]))
             for row in independent_assignments(result['hypotheses'][0])}

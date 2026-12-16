@@ -8,43 +8,6 @@ from ez2rc.v2.spatial_constraints import ConstantSpacingMap, essential_constrain
 
 
 class SpatialConstraintsTest(unittest.TestCase):
-    def test_leaf_anchor_extension_matches_full_reconstruction(self):
-        graph = DifferenceGraph()
-        for i in range(8):
-            graph.bound('origin', f'p{i}', 17*i-1, 17*i+1, 'generated observation')
-        model = ConstantSpacingMap(graph, {'p0':F(0), 'p7':F(7)}, [f'p{i}' for i in range(8)])
-        for batch in ([('v2','p2',F(-1,3),F(2,3),F(2),'label')],
-                      [('v4','p4',F(-1,2),F(1,2),F(4),'label'),
-                       ('v6','p6',F(-1),F(1),F(6),'label')]):
-            extended = model.with_leaf_anchors(batch)
-            rebuilt = ConstantSpacingMap(graph, extended.anchors, extended.destinations)
-            self.assertEqual(extended.status, rebuilt.status)
-            self.assertEqual(extended.scale, rebuilt.scale)
-            self.assertEqual(extended.anchor_pair_count, rebuilt.anchor_pair_count)
-            for node in extended.destinations:
-                for offset in ((F(0),F(0)),(F(-1),F(2))):
-                    self.assertEqual(extended.project(node,offset,F(1,3)), rebuilt.project(node,offset,F(1,3)))
-                    for beat in (F(i,3) for i in range(-3,25)):
-                        self.assertEqual(extended.scales_for_beat(node,beat,offset),
-                                         rebuilt.scales_for_beat(node,beat,offset))
-            model = extended
-        conflicting = model.with_leaf_anchors([('wrong','p4',F(0),F(0),F(0),'contradictory label')])
-        rebuilt = ConstantSpacingMap(graph, conflicting.anchors, conflicting.destinations)
-        self.assertEqual(conflicting.status, 'conflict')
-        self.assertEqual(conflicting.status, rebuilt.status)
-
-    def test_leaf_extension_rejects_other_graph_changes_and_invalid_batches(self):
-        graph = DifferenceGraph()
-        graph.bound('a','b',10,12,'observation')
-        model = ConstantSpacingMap(graph,{'a':F(0),'b':F(1)},['a','b'])
-        revision = graph.revision
-        with self.assertRaises(ValueError):
-            model.with_leaf_anchors([('v','a',0,0,F(0),'valid'),('v','b',0,0,F(1),'duplicate')])
-        self.assertEqual(graph.revision, revision)
-        graph.bound('a','b',11,12,'new evidence')
-        with self.assertRaises(ValueError):
-            model.with_leaf_anchors([('v','a',0,0,F(0),'label')])
-
     def test_redundant_constraints_preserve_both_exact_envelopes(self):
         rng = random.Random(941)
         rows = [(str(i), F(rng.randrange(-30, 31), 3), F(a), F(a+w))

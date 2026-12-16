@@ -7,6 +7,8 @@ import math
 
 import numpy as np
 
+from .motion import timeline
+
 VERSION = 'observation-window-1'
 HOLD_REASON = 'requested_window_membership_uncertain'
 
@@ -55,9 +57,6 @@ def analysis_scope(observations, movement, decoded, window):
     Cache selections are never merged or changed. Context-only events stay in
     the diagnostic caches; uncertain associations remain unresolved in output.
     """
-    from .decode import lanes
-    from .motion import timeline
-    from .observation import template_shapes
 
     validate_window(window)
     declared = observations.manifest['key']['parameters'].get('analysis_window')
@@ -83,9 +82,9 @@ def analysis_scope(observations, movement, decoded, window):
     core_ids = clock['frame_id'][requested]
     scroll = clock['scroll_px'][requested]
     profile = observations.manifest['metadata']['profile']
-    shapes = template_shapes(observations.manifest['key']['parameters'])
+    shapes = observations.manifest['key']['parameters'].get('template_shapes')
     candidates, events = [], []
-    for lane in lanes(decoded):
+    for lane in decoded.chunks():
         endpoints = {e['id']: e for e in lane['endpoints']}
         roi = profile['lanes'][lane['lane']]['roi']
         rows = {}

@@ -1,7 +1,6 @@
 """Procedural temporal boundaries, provenance and scoped output contracts."""
 from copy import deepcopy
 from dataclasses import replace
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -51,7 +50,7 @@ def scene():
 
 def project(data=None):
     obs, moved, decoded, clock, lane = data or scene()
-    with patch('ez2rc.v2.motion.timeline', return_value=clock), patch('ez2rc.v2.decode.lanes', return_value=[lane]):
+    with patch('ez2rc.v2.window.timeline', return_value=clock), patch.object(decoded, 'chunks', create=True, return_value=iter([lane])):
         return analysis_scope(obs, moved, decoded, window_settings(10., 20., 10., 20.))
 
 

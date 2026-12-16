@@ -7,7 +7,6 @@ are reported rather than silently dropping observations or widening bounds.
 from collections import deque
 from fractions import Fraction
 from heapq import heappop, heappush
-from math import lcm
 
 from .contracts import exact_ms
 
@@ -23,14 +22,12 @@ class DifferenceGraph:
         self.edges = {}
         self.potentials = None
         self.compiled = None
-        self.revision = 0
 
     def bound(self, left, right, lower, upper, evidence):
         """Constrain x[right] - x[left] to one closed observed interval."""
         lower, upper = exact_ms(lower), exact_ms(upper)
         if lower > upper or not evidence:
             raise ValueError('invalid coordinate constraint or missing evidence')
-        self.revision += 1
         self.edges.setdefault(left, {})
         self.edges.setdefault(right, {})
         for u, v, weight in ((left, right, upper), (right, left, -lower)):
@@ -101,23 +98,16 @@ class DifferenceGraph:
         self.compiled = None
 
     def _compile(self):
-        # Reweight once. Integral shortest-path arithmetic avoids repeatedly
-        # normalizing the same rational denominators for every anchor query.
-        scale = 1
-        forward, reverse = {u:{} for u in self.edges},{u:{} for u in self.edges}
+        # Half-pixel edges dominate screen measurements. Keep those as
+        # integers and let mixed-denominator paths use rational arithmetic.
+        forward, reverse = {u: {} for u in self.edges}, {u: {} for u in self.edges}
         for u, edges in self.edges.items():
             for v, (weight, _) in edges.items():
-                step = weight+self.potentials[u]-self.potentials[v]
+                step = 2 * (weight + self.potentials[u] - self.potentials[v])
                 if step < 0:
                     raise RuntimeError('invalid coordinate potentials')
-                forward[u][v] = step
-                scale = lcm(scale,step.denominator)
-        for u, edges in forward.items():
-            for v, step in edges.items():
-                value = step.numerator*(scale//step.denominator)
-                forward[u][v] = value
-                reverse[v][u] = value
-        self.compiled = forward,reverse,scale
+                forward[u][v] = reverse[v][u] = step.numerator if step.denominator == 1 else step
+        self.compiled = forward, reverse
 
     def distances(self, start, *, reverse=False, stop_at=()):
         """Tight upper differences to/from a node, with absent paths omitted."""
@@ -127,7 +117,7 @@ class DifferenceGraph:
             raise ValueError('unknown coordinate node')
         if self.compiled is None:
             self._compile()
-        forward,backward,scale = self.compiled
+        forward, backward = self.compiled
         p = self.potentials
         graph = backward if reverse else forward
         costs, heap = {start: 0}, [(0, start)]
@@ -141,7 +131,7 @@ class DifferenceGraph:
                     costs[v] = new
                     heappush(heap, (new, v))
         sign = -1 if reverse else 1
-        return {v: Fraction(cost,scale) + sign * (p[v] - p[start]) for v, cost in costs.items()
+        return {v: Fraction(cost, 2) + sign * (p[v] - p[start]) for v, cost in costs.items()
                 if not stop_at or v in stop_at}
 
     def interval(self, left, right):

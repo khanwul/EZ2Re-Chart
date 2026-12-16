@@ -3,13 +3,85 @@ from collections import Counter, defaultdict
 from fractions import Fraction
 from itertools import combinations
 
-from .barline_grid import _unbranched_rows, independent_assignments
+from .barline_grid import unbranched_rows, independent_assignments
 from .contracts import exact_ms, ratio, read_ratio
-from .draft_indicator import color_ranges, numbered_sweeps
-from .draft_tap_clock import check_translation
-from .draft_tap_sweeps import read_sweeps
+from .draft_indicator import color_ranges, numbered_sweeps, read_sweeps
+from .draft_placements import joint_assignments
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
-from .spatial_constraints import intersect_scale
+from .spatial_constraints import essential_constraints, intersect_scale
+
+
+def _windows(key, frames, edges, times, period):
+    """Bound mean position in every contiguous span of at least eight frames."""
+    totals = [(Fraction(0), Fraction(0), Fraction(0))]
+    for frame, (low, high) in zip(frames, edges, strict=True):
+        t, a, b = totals[-1]
+        totals.append((t + exact_ms(times[frame])/period, a-low, b-high))
+    # Any span of 16 or more splits into valid shorter spans. The longer
+    # mean is a convex combination of the shorter means at every scale.
+    for length in range(8, min(16, len(totals))):
+        for (t, a, b), (u, c, d) in zip(totals, totals[length:]):
+            yield key, (u-t)/length, (d-b)/length, (c-a)/length
+
+
+def _common_scale(rows, beats, scale):
+    # Each window gives phase = mean(time/period) - beat - mean(y)/scale.
+    # All phase intervals must intersect at the same positive scale.
+    bounds = essential_constraints([(k, t-beats[k], low, high) for k, t, low, high in rows])
+    for (_, t, lo, hi), (_, u, a, b) in combinations(bounds, 2):
+        scale = intersect_scale(scale, a-hi, b-lo, t-u)
+        if not scale:
+            return None
+    return scale
+
+
+def _midpoint(line, times):
+    frames = range(line.first, line.last+1)
+    return Fraction(line.first+line.last, 2), sum(exact_ms(times[f]) for f in frames)/len(frames)
+
+
+def _tap_windows(tracks, error, times, period):
+    for key, track in tracks.items():
+        frames = sorted(track)
+        edges = ((track[f]-error, track[f]+error) for f in frames)
+        yield from _windows(key, frames, edges, times, period)
+
+
+def check_translation(tracks, placements, selected, references, times, bpm, scale, error, spatial_scale):
+    """Veto a unique color result if it depends on local capture jitter."""
+    if (not tracks or len(references) != 2 or any(len(line.edges) < 8 for line in references)
+            or any(len(t) < 8 or not references[0].last < min(t) <= max(t) < references[1].first
+                   for t in tracks.values())):
+        return None
+    period = 60000/Fraction(bpm)
+    rows, labels = [], {}
+    for line in references:
+        labels[line.name] = exact_ms(line.beat)
+        edges = ((exact_ms(float(a)), exact_ms(float(b))) for a, b in line.edges)
+        rows.extend(_windows(line.name, range(line.first, line.last+1), edges, times, period))
+
+    # Keep the observed times in every solution. Also test the same tap
+    # windows without short-term deviations from the cadence measured
+    # between the two reference sweeps. This check can only withhold taps.
+    (a, start), (b, stop) = (_midpoint(line, times) for line in references)
+    cadence = (stop-start)/(b-a)
+    steady = {f: start + (f-a)*cadence for track in tracks.values() for f in track}
+    actual = list(_tap_windows(tracks, error, times, period))
+    smoothed = list(_tap_windows(tracks, error, steady, period))
+    choice = None
+    for index in (0, 1):
+        beats = {k: read_ratio(placements[k][index]) for k in tracks}
+        if beats == selected:
+            # The winner must have the same scale and phase in both checks.
+            possible = _common_scale(rows + actual + smoothed, labels | beats, spatial_scale)
+            if not possible or choice is not None:
+                return None
+            choice = {'scale_px_per_beat': list(map(ratio, possible)), 'window_count': len(rows)+len(actual),
+                      'cadence_ms_per_frame': ratio(cadence)}
+        elif any(_common_scale(rows + test, labels | beats, scale) for test in (actual, smoothed)):
+            # Allow the alternative the entire measured scale in either check.
+            return None
+    return choice
 
 
 def _groups(tracks):
@@ -25,39 +97,6 @@ def _groups(tracks):
         last = max(last, max(rows)-7) if last is not None else max(rows)-7
     if group:
         yield group
-
-
-def _fit(domains, edges, scale):
-    """Enumerate grid assignments with one common scale. Stop at the first tie."""
-    frontier = {min(domains, key=lambda k: (len(domains[k]), k))}
-    order, seen = [], set()
-    while frontier:
-        key = min(frontier, key=lambda k: (len(domains[k]), k))
-        order.append(key)
-        seen.add(key)
-        frontier.remove(key)
-        frontier.update(edges[key].keys()-seen)
-    if len(order) != len(domains):
-        return None
-    stack = [({}, scale)]
-    solution = None
-    while stack:
-        beats, bounds = stack.pop()
-        if len(beats) == len(order):
-            if solution:
-                return None
-            solution = beats, bounds
-            continue
-        key = order[len(beats)]
-        for value in domains[key]:
-            interval = bounds
-            for other in edges[key].keys() & beats.keys():
-                interval = intersect_scale(interval, *edges[key][other], value-beats[other])
-                if not interval:
-                    break
-            if interval:
-                stack.append((beats | {key: value}, interval))
-    return solution
 
 
 def joint_starts(tracks, measurements, lanes, shapes, scale, error, barlines):
@@ -84,10 +123,11 @@ def joint_starts(tracks, measurements, lanes, shapes, scale, error, barlines):
     resolution = DRAFT_GRID.ticks_per_beat
     domains = {key: [Fraction(t, resolution) for t in grid_candidate_ticks(measurements[key]['range'], DRAFT_GRID)]
                for key in tracks}
-    fit = _fit(domains, edges, scale)
+    fit = joint_assignments({key: dict.fromkeys(beats, scale) for key, beats in domains.items()},
+                            edges, scale, 1)
     if not fit:
         return None
-    beats, scale = fit
+    beats, scale = fit[0]
     for left, right, low, high in short:
         scale = intersect_scale(scale, low, high, beats[left]-beats[right])
         if not scale:
@@ -99,7 +139,7 @@ def joint_starts(tracks, measurements, lanes, shapes, scale, error, barlines):
     for line in barlines['tracks']:
         if line['id'] not in labels:
             continue
-        for r in _unbranched_rows(line):
+        for r in unbranched_rows(line):
             for key, track in tracks.items():
                 if r['frame_id'] not in track:
                     continue

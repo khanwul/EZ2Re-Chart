@@ -6,8 +6,7 @@ from .barline_grid import numbered_rows
 from .contracts import closed, exact_ms, ratio, read_ratio
 from .decode import KINDS, lanes
 from .draft_color_taps import confirm_color_taps
-from .draft_hold_rivals import reject_interior_rivals, rival_requests
-from .draft_hold_shape import confirm_holds, hold_request
+from .draft_hold_shape import confirm_holds, hold_request, reject_interior_rivals, rival_requests
 from .draft_neighbor_taps import confirm_neighbors
 from .draft_phase import recover_positions
 from .draft_shape import confirm_taps, tap_requests
@@ -260,15 +259,17 @@ def project_draft(observations, movement, decoded, barlines, *, analysis_scope=N
     start_grid = geometry.get('draft_start_grid') or {}
     if (not origin_issues and not geometry_issues and geometry.get('status') == 'conditional'
             and start_grid.get('status') != 'conflict'):
+        motion = movement.manifest['key']['parameters']
+        similarity = motion['min_similarity']
         placements = recover_positions(notes, candidates, observations, requests, shapes, barlines, scale, error,
-                                       placement_scale=tuple(map(read_ratio, start_grid.get('scale_px_per_beat', ()))))
-        confirm_taps(notes, shape_requests, observations, shapes, barlines, scale, error)
-        confirm_holds(notes, hold_requests, observations, shapes, error, movement.manifest['key']['parameters'])
+                                       min_similarity=similarity, placement_scale=tuple(map(read_ratio, start_grid.get('scale_px_per_beat', ()))))
+        confirm_taps(notes, shape_requests, observations, shapes, barlines, scale, error, similarity)
+        confirm_holds(notes, hold_requests, observations, shapes, error, motion)
         reject_interior_rivals(notes, alternatives, rivals, observations, shapes, error,
-                               movement.manifest['key']['parameters'])
-        confirm_neighbors(notes, shape_requests, neighbor_requests, observations, shapes, barlines, scale, error)
+                               motion)
+        confirm_neighbors(notes, shape_requests, neighbor_requests, observations, shapes, barlines, scale, error, similarity)
         placements = confirm_color_taps(notes, placements, shape_requests, neighbor_requests, observations, shapes,
-                                        barlines, scale, error, movement.manifest['key']['parameters'])
+                                        barlines, scale, error, motion)
     return {'algorithm_version': VERSION, 'notes': notes, 'alternatives': alternatives,
             **({'tap_placements': placements} if placements else {}),
             'default_start_reference': 'template_bottom',

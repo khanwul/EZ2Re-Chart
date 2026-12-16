@@ -4,7 +4,7 @@ from collections import defaultdict
 import numpy as np
 
 from .contracts import exact_ms
-from .draft_start_grid import intersect_scale
+from .spatial_constraints import intersect_scale
 
 
 def pixel_separation(track, other, error):
@@ -33,6 +33,20 @@ def translated_placements(domains, tracks, error, scale):
     if not edges:
         return None
 
+    solutions = joint_assignments({key: domains[key] for key in edges}, edges, scale, 2)
+    if not solutions:
+        return None
+    early, late = sorted((beats for beats, _ in solutions), key=lambda s: s[next(iter(edges))])
+    shifts = {late[e] - early[e] for e in edges}
+    if len(shifts) == 1:
+        return {e: (early[e], late[e]) for e in edges}
+    return None
+
+
+def joint_assignments(domains, edges, scale, count):
+    """Return exactly count solutions in a connected group under one scale."""
+    if not edges:
+        return None
     # Visit a connected set in frontier order so each new beat is constrained
     # immediately. Isolated taps keep their own review items.
     order = []
@@ -44,7 +58,7 @@ def translated_placements(domains, tracks, error, scale):
         order.append(eid)
         visited.add(eid)
         frontier.update(edges[eid].keys() - visited)
-    if len(order) != len(edges):
+    if len(order) != len(domains):
         return None  # Independent groups need independent timing decisions.
 
     solutions = []
@@ -52,8 +66,8 @@ def translated_placements(domains, tracks, error, scale):
     while stack:
         placed, interval = stack.pop()
         if len(placed) == len(order):
-            solutions.append(placed)
-            if len(solutions) == 3:
+            solutions.append((placed, interval))
+            if len(solutions) > count:
                 return None
             continue
         eid = order[len(placed)]
@@ -67,10 +81,4 @@ def translated_placements(domains, tracks, error, scale):
                     break
             if fit is not None:
                 stack.append(({**placed, eid: beat}, fit))
-    if len(solutions) != 2:
-        return None
-    early, late = sorted(solutions, key=lambda s: s[order[0]])
-    shifts = {late[e] - early[e] for e in order}
-    if len(shifts) == 1:
-        return {e: (early[e], late[e]) for e in order}
-    return None
+    return solutions if len(solutions) == count else None

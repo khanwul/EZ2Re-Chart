@@ -7,7 +7,7 @@ from .contracts import exact_ms, ratio
 from .spatial_constraints import intersect_scale
 
 
-def _resets(first, last, times, lights, period):
+def pulse_resets(first, last, times, lights, period):
     """Count complete falls and sharp rises. Reject gaps and cycle aliases."""
     frames = range(first, last + 1)
     if any(f not in times or f not in lights or not isfinite(lights[f]) for f in frames):
@@ -58,7 +58,7 @@ def pulse_bracket(tracks, beats, period, center, times, lights, scale):
     if any(not rows for rows in tracks) or any(
             a[-1]['frame_id'] >= b[0]['frame_id'] for a, b in zip(tracks, tracks[1:])):
         return None
-    resets = _resets(tracks[0][0]['frame_id'], tracks[-1][-1]['frame_id'], times, lights, period)
+    resets = pulse_resets(tracks[0][0]['frame_id'], tracks[-1][-1]['frame_id'], times, lights, period)
     bands = [_sweep(rows, center, resets) for rows in tracks]
     if None in bands:
         return None

@@ -3,7 +3,7 @@ from fractions import Fraction as F
 import unittest
 
 from ez2rc.v2.difference_constraints import DifferenceGraph
-from ez2rc.v2.draft_tap_paths import _unique_start, chain_position
+from ez2rc.v2.draft_neighbor_taps import _unique_start, chain_position
 
 
 def sweep(start, offset):

@@ -8,10 +8,11 @@ import warnings
 
 import numpy as np
 
-from .barline_grid import _unbranched_rows, independent_assignments
+from .barline_grid import unbranched_rows, independent_assignments
+from .config import MotionConfig
 from .contracts import closed, exact_ms, ratio, read_ratio
 from .draft_placements import pixel_separation, translated_placements
-from .draft_start_grid import intersect_scale
+from .spatial_constraints import intersect_scale
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 
 
@@ -29,7 +30,7 @@ def _track(points, error):
     return coords
 
 
-def _read_tracks(observations, requests, endpoints, shapes, error):
+def _read_tracks(observations, requests, endpoints, shapes, error, min_similarity):
     profile = observations.manifest['metadata']['profile']
     params = observations.manifest['key']['parameters']['algorithm']
     threshold = params['brightness_threshold']
@@ -44,7 +45,7 @@ def _read_tracks(observations, requests, endpoints, shapes, error):
             lane = int(lane)
             for kind, name in enumerate(('tap', 'head', 'tail')):
                 ids = requests.get((f, lane, seed, kind), ())
-                if not ids or chunk['flags'][j, kind] & 3 or chunk['scores'][j, kind] < 0.7:
+                if not ids or chunk['flags'][j, kind] & 3 or chunk['scores'][j, kind] < min_similarity:
                     continue
                 roi = profile['lanes'][lane]['roi']
                 top = int(chunk['positions'][j, kind, 1])
@@ -111,7 +112,7 @@ def _phase_estimators(barlines, lights, times, scale):
     tracks = []
     for t in barlines['tracks']:
         if t['id'] in labels:
-            rows = [(o['frame_id'], o['y_px']) for o in _unbranched_rows(t) if o['frame_id'] in lights]
+            rows = [(o['frame_id'], o['y_px']) for o in unbranched_rows(t) if o['frame_id'] in lights]
             if len(rows) >= 6:
                 tracks.append((labels[t['id']], np.asarray(rows)))
     if len(tracks) < 4:
@@ -244,7 +245,7 @@ def _conflicting_starts(starts, tracks, scale, error):
 
 
 def recover_positions(notes, candidates, observations, requests, shapes, barlines, scale_data, error,
-                      *, placement_scale=None):
+                      *, placement_scale=None, min_similarity=MotionConfig.min_similarity):
     """Only fill absent editable values. Physical ambiguity stays visible in the draft."""
     if not shapes or not scale_data:
         return
@@ -286,7 +287,7 @@ def recover_positions(notes, candidates, observations, requests, shapes, barline
                         controls[eid] = anchors[eid]
     if not missing:
         return
-    tracks, lights, times = _read_tracks(observations, requests, set(anchors) | set(missing), shapes, error)
+    tracks, lights, times = _read_tracks(observations, requests, set(anchors) | set(missing), shapes, error, min_similarity)
     estimators = _phase_estimators(barlines, lights, times, float(sum(scale)/2))
     optical = _indicator_ranges(estimators, tracks, controls, missing, float(error/min(scale)))
     anchors = {e: b for e, b in anchors.items() if e in tracks}

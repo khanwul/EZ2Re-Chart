@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .capture import VideoReader, decoder_parameters, validate_timeline
+from .window import song_window, has_context, in_interval, validate_window
 from .config import AlgorithmConfig, Profile, SongConfig, read_position_calibration
 from .storage import Cache, CacheError, CacheWriter, canonical, digest, file_hash, stage_key
 
@@ -187,7 +188,6 @@ def observe_frame(frame, profile, algo, offset):
 
 
 def cache_key(song, profile, algo, video_hash):
-    from .window import song_window, has_context
     window = song_window(song)
     scope = {'analysis_window': window} if has_context(window) else {}
     return stage_key("observation", VERSION, {
@@ -204,7 +204,6 @@ def cache_key(song, profile, algo, video_hash):
 
 
 def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Path, *, progress=None):
-    from .window import song_window, has_context, in_interval
     from .setup import check_video
     report = progress or (lambda message: None)
     report("Observation: checking video and cache")
@@ -349,7 +348,6 @@ def template_shapes(parameters):
 
 
 def _validate_observation_metadata(key, metadata):
-    from .window import validate_window
     if key["stage"] != "observation" or key["algorithm_version"] not in (VERSION, SIDES_VERSION, COLOR_VERSION, GREEN_ONLY_VERSION):
         raise CacheError("unsupported observation algorithm version")
     params = key['parameters']
@@ -374,7 +372,6 @@ def _validate_observation_metadata(key, metadata):
 
 
 def _open_observations(path: Path) -> Cache:
-    from .window import in_interval
     previous_id, previous_ms = -1, -1.0
     count = requested_count = candidates_count = 0
 

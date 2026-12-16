@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from ez2rc.v2.draft_hold_rivals import reject_interior_rivals, rival_requests
+from ez2rc.v2.draft_hold_shape import reject_interior_rivals, rival_requests
 
 
 class HoldRivalTests(unittest.TestCase):

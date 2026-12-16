@@ -2,7 +2,8 @@
 from collections import defaultdict
 from itertools import groupby, product
 
-from .barline_grid import _unbranched_rows, independent_assignments
+from .barline_grid import unbranched_rows, independent_assignments
+from .config import MotionConfig
 from .contracts import closed, exact_ms, read_ratio
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 
@@ -23,7 +24,7 @@ def isolated_bar(field, top, height, threshold):
             and min(field[top+1:bottom-1]) >= max(threshold, 128))
 
 
-def confirm_taps(notes, requests, observations, shapes, barlines, scale, error):
+def confirm_taps(notes, requests, observations, shapes, barlines, scale, error, min_similarity=MotionConfig.min_similarity):
     targets = {n['id']: n for n in notes if n['issues'] == ['pixel_ambiguous']
                and n['start_beat'] is not None and n['type'] == 'tap'}
     wanted = {key: cid for key, cid in requests.items() if cid in targets}
@@ -34,7 +35,7 @@ def confirm_taps(notes, requests, observations, shapes, barlines, scale, error):
     markers = defaultdict(list)
     for t in barlines['tracks']:
         if t['id'] in labels:
-            for row in _unbranched_rows(t):
+            for row in unbranched_rows(t):
                 if row['frame_id'] in frames:
                     markers[row['frame_id']].append((t['id'], row))
     if not markers:
@@ -51,7 +52,7 @@ def confirm_taps(notes, requests, observations, shapes, barlines, scale, error):
             continue
         for j, (frame, lane, seed) in enumerate(chunk['candidate_index']):
             cid = wanted.get((frame, lane, seed))
-            if cid is None or frame not in local or chunk['flags'][j, 0] & 3 or chunk['scores'][j, 0] < .7:
+            if cid is None or frame not in local or chunk['flags'][j, 0] & 3 or chunk['scores'][j, 0] < min_similarity:
                 continue
             height = shapes[lane]['tap'][0]
             offset = targets[cid]['evidence']['start']['offset_px']

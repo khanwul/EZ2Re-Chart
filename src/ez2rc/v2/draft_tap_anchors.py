@@ -3,12 +3,13 @@ from collections import defaultdict
 
 import numpy as np
 
+from .observed_geometry import search_censored
 from .contracts import exact_ms
 from .difference_constraints import ConstraintConflict, DifferenceGraph
 from .spatial_constraints import ConstantSpacingMap
 
 
-def _tap_profile(rows, y, height, threshold):
+def tap_profile(rows, y, height, threshold):
     """A full bright cap with a dark row on each side of the matched patch."""
     if not 0 < y < len(rows) - height:
         return None
@@ -45,7 +46,7 @@ def _entry_bottom(rows, full, top, height, threshold, similarity):
     count = int(dark[0])
     if not max(4, (height + 2) // 3) <= count < height:
         return None
-    if _tap_profile(full, top, height, threshold) is None:
+    if tap_profile(full, top, height, threshold) is None:
         return None
     suffix = full[top + height - count:top + height].astype(float)
     prefix = rows[:count].astype(float)
@@ -113,7 +114,6 @@ def _entry_anchors(model, destinations, endpoints, observations, shapes, compone
 def extend_draft_tap_anchors(model, destinations, endpoints, observations, shapes,
                              min_similarity, error):
     """Bridge disconnected coordinates only with a measured frame-to-cap relation."""
-    from .observed_geometry import search_censored
 
     if all(model.constraints.values()):
         return model, []
@@ -178,7 +178,7 @@ def extend_draft_tap_anchors(model, destinations, endpoints, observations, shape
                         or y + height >= profile['judge_y']
                         or search_censored(seed, y, roi, height, params['search_radius_px'])):
                     continue
-                patch = _tap_profile(chunk['projection'][j, lane], y - roi[1], height,
+                patch = tap_profile(chunk['projection'][j, lane], y - roi[1], height,
                                      params['brightness_threshold'])
                 if patch is None:
                     continue

@@ -49,6 +49,17 @@ def attach_cache(cache: Cache, destination: Path):
             shutil.copyfile(source, target)
 
 
+class DraftInputs:
+    """Share one read of each run's selected arrays across the draft checks."""
+
+    def __init__(self, cache, columns=None):
+        self.id, self.manifest = cache.id, cache.manifest
+        self.parts = tuple(cache.chunks(columns=columns))
+
+    def chunks(self):
+        return iter(self.parts)
+
+
 def execute(config_path: Path, *, output_root: Path = Path("out"),
             cache_root: Path | None = None, observation_cache: Path | None = None, progress=None) -> tuple[int, Path]:
     report = progress or (lambda message: None)
@@ -152,6 +163,14 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
             report(f"{active}: complete" + (" (cache reused)" if reused else ""))
         active = "timing"
         report("timing: processing")
+        # Only the timing pass needs the full song in memory. Exclude the
+        # repeat ledger and legacy arrays that no longer feed the draft.
+        fields = observations.manifest['chunks'][0]['arrays']
+        columns = [name for name in fields if name not in
+                   ('duration_ms', 'pts_valid', 'repeat_candidate_group', 'barlines')]
+        observations = DraftInputs(observations, columns)
+        motion = DraftInputs(motion)
+        decoded = DraftInputs(decoded)
         scope_ref, scope = None, None
         if has_context(song_window(song)):
             scope = analysis_scope(observations, motion, decoded, song_window(song))

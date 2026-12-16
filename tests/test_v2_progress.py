@@ -63,3 +63,19 @@ class ProgressTest(unittest.TestCase):
             for stage in ('motion / frames', 'decode / lanes'):
                 self.assertTrue(any(stage in m and '100.0%' in m for m in messages))
             self.assertTrue(any('associating endpoints' in m for m in messages))
+
+    def test_projection_reuses_one_read_of_each_cache(self):
+        from ez2rc.v2.runner import execute, DraftInputs
+        from ez2rc.v2.storage import Cache
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, _ = fixture(root)
+            _, run = execute(path, output_root=root/'out')
+            for name in ('observations', 'motion', 'decode'):
+                cache = Cache(run/'artifacts'/name)
+                with patch.object(cache, 'chunks', wraps=cache.chunks) as scan:
+                    inputs = DraftInputs(cache)
+                    self.assertIs(next(inputs.chunks()), next(inputs.chunks()))
+                    self.assertEqual(scan.call_count, 1)

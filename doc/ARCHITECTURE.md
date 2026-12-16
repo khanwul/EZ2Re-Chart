@@ -56,6 +56,8 @@ The spatial method tracks thin horizontal lines shared by the lanes. In the vide
 
 Numbered lines act as anchors for a shared positive scale in pixels per beat. The solver constrains that scale and the distances from an endpoint to the anchors using the recorded positions and their bounds. An endpoint can then have a range of feasible beats. A uniquely placed start can constrain other starts through shared frames. The draft keeps optical estimates alongside grid candidates and requires a positive hold duration. [Spatial constraints](../src/ez2rc/v2/spatial_constraints.py) · [Grid refinement](../src/ez2rc/v2/draft_start_grid.py)
 
+The timing stage loads each observation chunk once. Line tracking, tap and hold checks, and source-frame selection share these measurements. A recovered line can fill a visible gap but cannot serve as independent evidence for another recovery. Joint tap assignments share a scale interval. When two placements differ by one common shift, the reviewer can choose between them as a group.
+
 ## 5. Outputs, review, and limitations
 
 The editable `.ez2rc/draft.json` retains selected candidates, alternatives, and source frames for review. The draft assigns a tap or hold start when the evidence supports a single grid position. It estimates a hold end from the midpoint of its measured range. To trace a pictured note, follow its `evidence.event_id` from the draft into `.ez2rc/artifacts/events.json`. [Draft projection](../src/ez2rc/v2/draft_projection.py)

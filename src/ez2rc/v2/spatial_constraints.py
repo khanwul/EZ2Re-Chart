@@ -19,6 +19,25 @@ def intersect_scale(scale, lower, upper, delta):
     return (lo, hi) if lo <= hi else None
 
 
+def _upper_hull(lines):
+    """Maximal intercept per slope and the point each line becomes active."""
+    slopes = {}
+    for index, (slope, intercept) in enumerate(lines):
+        if slope not in slopes or intercept > slopes[slope][0]:
+            slopes[slope] = intercept, index
+    hull = []
+    for slope, (intercept, index) in sorted(slopes.items()):
+        start = None
+        while hull:
+            pm, pb, _, previous_start = hull[-1]
+            start = (pb-intercept)/(slope-pm)
+            if previous_start is None or start > previous_start:
+                break
+            hull.pop()
+        hull.append((slope, intercept, index, start if hull else None))
+    return hull
+
+
 def essential_constraints(rows):
     """Retain exact envelope supports, not a sampled approximation.
 
@@ -29,21 +48,8 @@ def essential_constraints(rows):
     """
     keep = set()
     for upper in (False, True):
-        lines = {}
-        for index, (_, beat, lower, higher) in enumerate(rows):
-            slope, intercept = (-higher, -beat) if upper else (lower, beat)
-            if slope not in lines or intercept > lines[slope][0]:
-                lines[slope] = intercept, index
-        hull = []
-        for slope, (intercept, index) in sorted(lines.items()):
-            start = None
-            while hull:
-                pm, pb, _, previous_start = hull[-1]
-                start = (pb-intercept)/(slope-pm)
-                if previous_start is None or start > previous_start:
-                    break
-                hull.pop()
-            hull.append((slope, intercept, index, start if hull else None))
+        hull = _upper_hull((-higher, -beat) if upper else (lower, beat)
+                           for _, beat, lower, higher in rows)
         keep.update(row[2] for row in hull)
     if rows:
         # Coverage is a property of all observed anchors, separate from which
@@ -55,25 +61,11 @@ def essential_constraints(rows):
 
 def minimum_envelope(lines, lower, upper):
     """Exact minimum of a convex maximum of affine lines on a closed interval."""
-    slopes = {}
-    for slope, intercept in lines:
-        slopes[slope] = max(intercept, slopes.get(slope, intercept))
-    hull = []
-    for slope, intercept in sorted(slopes.items()):
-        start = None
-        while hull:
-            pm, pb, previous_start = hull[-1]
-            start = (pb-intercept)/(slope-pm)
-            if previous_start is None or start > previous_start:
-                break
-            hull.pop()
-        if not hull:
-            start = None
-        hull.append((slope, intercept, start))
+    hull = _upper_hull(lines)
     values = []
-    for i, (slope, intercept, start) in enumerate(hull):
+    for i, (slope, intercept, _, start) in enumerate(hull):
         a = lower if start is None else max(lower, start)
-        stop = hull[i+1][2] if i+1 < len(hull) else upper
+        stop = hull[i+1][3] if i+1 < len(hull) else upper
         b = min(upper, stop)
         if a <= b:
             values.extend((slope*a+intercept, slope*b+intercept))
@@ -94,9 +86,7 @@ class ConstantSpacingMap:
         self.equality_conflicts = []
         self.anchor_pair_count = 0
         self.scale_witnesses = {}
-        self._include(anchors, set())
 
-    def _include(self, anchors, previous):
         for node, beat in sorted(anchors.items(), key=lambda v: v[1]):
             graph = self.graph
             forward, backward = graph.distances(node), graph.distances(node, reverse=True)
@@ -109,11 +99,11 @@ class ConstantSpacingMap:
                 if other_beat == beat and other in forward and other in backward:
                     if not -backward[other] <= 0 <= forward[other]:
                         self.equality_conflicts.append((node,other,-backward[other],forward[other]))
-                if (other_beat > beat or other in previous and other_beat < beat) and other in forward and other in backward:
+                if other_beat > beat and other in forward and other in backward:
                     delta = other_beat - beat
                     lower, upper = sorted((-backward[other]/delta, forward[other]/delta))
                     self.anchor_pair_count += 1
-                    witness = (node, other, lower, upper) if delta > 0 else (other, node, lower, upper)
+                    witness = (node, other, lower, upper)
                     if self.scale is None or lower > self.scale[0]:
                         self.scale_witnesses['lower'] = witness
                     if self.scale is None or upper < self.scale[1]:
@@ -122,41 +112,6 @@ class ConstantSpacingMap:
         self.constraints = {node:essential_constraints(rows) for node,rows in self.constraints.items()}
         self.status = ('conflict' if self.equality_conflicts else 'unavailable' if self.scale is None else 'conflict' if self.scale[0] > self.scale[1]
                        else 'unavailable' if self.scale[0] <= 0 else 'conditional')
-        self.graph_revision = self.graph.revision
-
-    def with_leaf_anchors(self, additions):
-        """Add calibrated leaf anchors without repeating unchanged queries.
-
-        Each tuple is (new node, existing node, lower, upper, beat, evidence).
-        A leaf's only round trip has nonnegative width, so it cannot shorten
-        paths between old nodes. Existing projection and scale constraints
-        remain exact; only pairs involving a new anchor require new queries.
-        Arbitrary graph changes do not have this property and use a fresh map.
-        """
-        graph = self.graph
-        if graph.revision != self.graph_revision:
-            raise ValueError('coordinate graph changed since the original map')
-        additions = tuple(additions)
-        new = {}
-        for virtual, node, lower, upper, beat, evidence in additions:
-            if (virtual in graph.edges or virtual in new or node not in graph.edges
-                    or not isinstance(beat, Fraction) or exact_ms(lower) > exact_ms(upper) or not evidence):
-                raise ValueError('invalid leaf anchor extension')
-            new[virtual] = beat
-        nominal = dict(graph.potentials)
-        for virtual, node, lower, upper, beat, evidence in additions:
-            graph.bound(virtual, node, lower, upper, evidence)
-            nominal[virtual] = nominal[node]-(exact_ms(lower)+exact_ms(upper))/2
-        graph.prepare(nominal)
-        model = object.__new__(ConstantSpacingMap)
-        model.graph, model.anchors, model.destinations = graph, {**self.anchors, **new}, self.destinations
-        model.constraints = {node:list(rows) for node,rows in self.constraints.items()}
-        model.scale = self.scale
-        model.equality_conflicts = list(self.equality_conflicts)
-        model.anchor_pair_count = self.anchor_pair_count
-        model.scale_witnesses = dict(self.scale_witnesses)
-        model._include(new, set(self.anchors))
-        return model
 
     def project(self, node, offset=(Fraction(0), Fraction(0)), beat_shift=Fraction(0)):
         offset = tuple(map(exact_ms, offset))
