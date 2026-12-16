@@ -78,12 +78,3 @@ def observations(root: Path, scroll, *, chunk_frames=4, blank=(), one_lane=(),
             batch = all_frames[start:start+chunk_frames]
             writer.append(**{k: np.concatenate([f[k] for f in batch]) for k in batch[0]})
         return writer.commit({"profile": profile, "frame_count": len(scroll)})
-
-
-def evidence_arrays(cache):
-    chunks = list(cache.chunks())
-    data = {k: np.concatenate([c[k] for c in chunks]) for k in chunks[0]}
-    order = np.lexsort((data["index"][:, 1], data["index"][:, 0]))
-    for k in ("index", "score_sum", "weight_sum", "visibility_weight", "group_count", "error_px", "frame_min", "frame_max"):
-        data[k] = data[k][order]
-    return data

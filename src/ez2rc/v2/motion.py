@@ -14,14 +14,15 @@ import numpy as np
 from .config import MotionConfig
 from .storage import Cache, CacheError, CacheWriter, digest, stage_key
 
-VERSION = "common-scroll-5"
+VERSION = "common-scroll-6"
 STATUS = {"origin": 0, "observed": 1, "single_lane": 2, "ambiguous": 3,
           "extrapolated": 4, "unresolved": 5, "repeated": 6}
 
 
 def frames(observations):
     """Stream one feature frame; original IDs survive storage chunk changes."""
-    for chunk in observations.chunks():
+    for chunk in observations.chunks(columns=("frame_id", "candidate_index", "timestamp_ms", "repeat_candidate_group",
+                                                "projection", "edge", "scores", "positions", "flags")):
         indices = chunk["candidate_index"]
         for i, fid in enumerate(chunk["frame_id"]):
             selected = indices[:, 0] == fid
@@ -55,7 +56,7 @@ def match(previous, current, limit, config):
 
     Fixed landmarks cannot vote for moving scroll. Each lane has at most one
     unit of influence, regardless of its candidate count or template types.
-    Similar-cost displacement alternatives are retained by the caller.
+    The caller uses the spread of competing displacements for uncertainty.
     """
     pairs = []
     tol = config.match_tolerance_px
@@ -152,8 +153,8 @@ def _consistent_paths(models, path, frame_id, config, checks):
             # Touching intervals still agree; do not impose constant velocity.
             consistent = not (model['delta'] + config.match_tolerance_px < lower
                               or model['delta'] - config.match_tolerance_px > upper)
-            checks.append((frame_id, ref['id'], model['delta'], lower, upper,
-                           model['quality'], model['lanes'], int(consistent), model['scroll']))
+            checks[0] += 1
+            checks[1] += int(not consistent)
             if not consistent:
                 continue
         retained.append(model)
@@ -191,7 +192,7 @@ def estimate(observations: Cache, config: MotionConfig, root: Path, *, progress=
     top = profile["lanes"][0]["roi"][1]
     height = max(0, int(profile["effect_top"] - top))
     history = deque(maxlen=config.history_frames)
-    rows, links, alternatives, path_checks = [], [], [], []
+    rows, links, path_checks = [], [], [0, 0]
     velocity = None
     # Forecasting through missing evidence must not give the last rendered
     # step special weight. Keep observed-mode selection's predictor separate.
@@ -266,8 +267,6 @@ def estimate(observations: Cache, config: MotionConfig, root: Path, *, progress=
                 row.update(scroll_px=scroll, error_px=error, step_error_px=step_error,
                            status=STATUS["ambiguous" if ambiguous else "observed" if best["lanes"] >= config.min_lanes else "single_lane"],
                            support_lanes=best["lanes"], reference_frame=best["ref"]["id"])
-                for m in viable:
-                    alternatives.append((fid, m["ref"]["id"], m["scroll"], m["quality"], m["lanes"]))
                 for p in best["links"]:
                     links.append((fid, best["ref"]["id"], *p[:6], p[4] - best["delta"]))
                 elapsed = ms - best["ref"]["ms"]
@@ -324,19 +323,14 @@ def estimate(observations: Cache, config: MotionConfig, root: Path, *, progress=
     integers = {"frame_id", "status", "support_lanes", "repeat_group", "reference_frame"}
     arrays = {k: np.array([r[k] for r in rows], dtype=np.bool_ if k == "repeat_confirmed" else np.int64 if k in integers else np.float64) for k in rows[0]}
     link_array = np.asarray(links, np.float64).reshape(-1, 9)
-    alternative_array = np.asarray(alternatives, np.float64).reshape(-1, 5)
-    path_array = np.asarray(path_checks, np.float64).reshape(-1, 9)
     metadata = {"observation_cache_id": observations.id, "frame_count": len(rows),
                 "lane_count": len(profile["lanes"]), "status_codes": STATUS,
                 "coordinate": "relative scroll pixels; first observed frame S=0; not beat zero",
                 "error_semantics": "uncalibrated conservative algorithmic envelope; shared drift does not shrink with observation count",
                 "link_columns": ["frame_id", "reference_frame", "lane", "kind", "reference_seed", "seed", "delta_px", "similarity_weight", "residual_px"],
-                "alternative_columns": ["frame_id", "reference_frame", "scroll_px", "support_score", "lanes"],
-                "path_check_columns": ["frame_id", "reference_frame", "delta_px", "path_lower_px", "path_upper_px",
-                                       "support_score", "lanes", "consistent", "scroll_px"],
-                "path_checked_models": len(path_array),
-                "path_rejected_models": int(np.count_nonzero(path_array[:, 7] == 0)),
-                "path_policy": "older direct-match intervals must overlap the sum of unique multi-lane adjacent-match intervals; uncertain or repeated steps break the path; all checked models remain in path_checks",
+                "path_checked_models": path_checks[0],
+                "path_rejected_models": path_checks[1],
+                "path_policy": "older direct-match intervals must overlap the sum of unique multi-lane adjacent-match intervals; uncertain or repeated steps break the path",
                 "extrapolation_policy": "median pairwise rate on the latest uninterrupted observed path; prediction fallback with insufficient support; uncertainty retained",
                 "repeat_policy": "near/exact image agreement plus zero landmark motion and adjacent moving multi-lane support",
                 "status_counts": {name: sum(r["status"] == code for r in rows) for name, code in STATUS.items()},
@@ -347,21 +341,18 @@ def estimate(observations: Cache, config: MotionConfig, root: Path, *, progress=
             end = min(start + 120, len(rows))
             lo, hi = rows[start]["frame_id"], rows[end-1]["frame_id"]
             writer.append(**{k: v[start:end] for k, v in arrays.items()},
-                          links=link_array[(link_array[:, 0] >= lo) & (link_array[:, 0] <= hi)],
-                          alternatives=alternative_array[(alternative_array[:, 0] >= lo) & (alternative_array[:, 0] <= hi)],
-                          path_checks=path_array[(path_array[:, 0] >= lo) & (path_array[:, 0] <= hi)])
+                          links=link_array[(link_array[:, 0] >= lo) & (link_array[:, 0] <= hi)])
         return writer.commit(metadata, validate=open_motion), False
 
 
 def open_motion(path, expected_key=None):
     try:
         n, last_id, last_ms, last_scroll = 0, -1, -1., -1.
-        checked, rejected = 0, 0
 
         def check_chunk(manifest, index, c):
-            nonlocal n, last_id, last_ms, last_scroll, checked, rejected
+            nonlocal n, last_id, last_ms, last_scroll
             key, meta = manifest["key"], manifest["metadata"]
-            if index == 0 and (key["stage"] != "motion" or key["algorithm_version"] != VERSION or len(key["parents"]) != 1):
+            if index == 0 and (key["stage"] != "motion" or key["algorithm_version"] not in (VERSION, "common-scroll-5") or len(key["parents"]) != 1):
                 raise CacheError("unsupported motion cache")
             ids = c["frame_id"]
             size = len(ids)
@@ -382,24 +373,10 @@ def open_motion(path, expected_key=None):
                     or np.any(c["support_lanes"] < 0)
                     or np.any(c["support_lanes"] > meta["lane_count"])):
                 raise CacheError("invalid motion coordinates/status")
-            for name, width in (("links", 9), ("alternatives", 5), ("path_checks", 9)):
-                if c[name].ndim != 2 or c[name].shape[1] != width or not np.isfinite(c[name]).all() or not np.isin(c[name][:, 0], ids).all():
-                    raise CacheError("invalid motion evidence")
-            paths = c['path_checks']
-            tolerance = key['parameters']['match_tolerance_px']
-            consistent = ((paths[:, 2] + tolerance >= paths[:, 3])
-                          & (paths[:, 2] - tolerance <= paths[:, 4]))
-            if (np.any(paths[:, 1] < 0) or np.any(paths[:, 1] >= paths[:, 0] - 1)
-                    or np.any(paths[:, :2] != np.floor(paths[:, :2]))
-                    or np.any(paths[:, 2] <= 0) or np.any(paths[:, 3] > paths[:, 4])
-                    or np.any(paths[:, 5] < 0) or np.any(paths[:, 6] < 1)
-                    or np.any(paths[:, 6] > meta['lane_count'])
-                    or np.any(paths[:, 6] != np.floor(paths[:, 6]))
-                    or not np.isin(paths[:, 7], [0, 1]).all()
-                    or not np.array_equal(paths[:, 7].astype(bool), consistent)):
-                raise CacheError('invalid motion path checks')
-            checked += len(paths)
-            rejected += int(np.count_nonzero(paths[:, 7] == 0))
+            links = c["links"]
+            if (links.ndim != 2 or links.shape[1] != 9 or not np.isfinite(links).all()
+                    or not np.isin(links[:, 0], ids).all()):
+                raise CacheError("invalid motion evidence")
             n += size
             last_id, last_ms, last_scroll = int(ids[-1]), c["timestamp_ms"][-1], c["scroll_px"][-1]
 
@@ -407,8 +384,6 @@ def open_motion(path, expected_key=None):
         key, meta = cache.manifest["key"], cache.manifest["metadata"]
         if n != meta["frame_count"] or key["parents"] != [meta["observation_cache_id"]]:
             raise CacheError("motion lineage/count mismatch")
-        if checked != meta['path_checked_models'] or rejected != meta['path_rejected_models']:
-            raise CacheError('motion path check count mismatch')
         return cache
     except (KeyError, TypeError, ValueError, OSError, IndexError) as exc:
         raise CacheError(f"invalid motion: {exc}") from exc

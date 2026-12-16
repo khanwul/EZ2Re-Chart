@@ -117,11 +117,9 @@ class MotionConfig:
 
 
 @dataclass(frozen=True)
-class FusionConfig:
+class EvidenceConfig:
     grid_px: float = 1.0
-    tile_bins: int = 2048
     unknown_weight: float = 0.5
-    occluded_weight: float = 0.1
     clipped_weight: float = 0.25
     effect_weight: float = 0.0
     repeat_group_cap: float = 1.0
@@ -129,8 +127,7 @@ class FusionConfig:
 
     def __post_init__(self):
         number(self.grid_px, "grid_px", 0.001)
-        integer(self.tile_bins, "tile_bins", 16)
-        for key in ("unknown_weight", "occluded_weight", "clipped_weight", "effect_weight", "inferred_motion_weight"):
+        for key in ("unknown_weight", "clipped_weight", "effect_weight", "inferred_motion_weight"):
             if not 0 <= number(getattr(self, key), key) <= 1:
                 raise ConfigError(f"{key} must be in [0, 1]")
         number(self.repeat_group_cap, "repeat_group_cap", 0.001)
@@ -178,13 +175,13 @@ class AlgorithmConfig:
     barline_max_brightness: float = 180.0
     barline_max_thickness: int = 8
     motion: MotionConfig = field(default_factory=MotionConfig)
-    fusion: FusionConfig = field(default_factory=FusionConfig)
+    evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
     decode: DecodeConfig = field(default_factory=DecodeConfig)
 
     def __post_init__(self):
-        if (not isinstance(self.motion, MotionConfig) or not isinstance(self.fusion, FusionConfig)
+        if (not isinstance(self.motion, MotionConfig) or not isinstance(self.evidence, EvidenceConfig)
                 or not isinstance(self.decode, DecodeConfig)):
-            raise ConfigError("motion, fusion and decode must be parameter tables")
+            raise ConfigError("motion, evidence and decode must be parameter tables")
         integer(self.chunk_frames, "chunk_frames", 1)
         integer(self.search_radius_px, "search_radius_px")
         integer(self.barline_max_thickness, "barline_max_thickness", 1)
@@ -199,7 +196,7 @@ class AlgorithmConfig:
         number(self.alignment_probe_ms, "alignment_probe_ms", 0.001)
 
     def observation_parameters(self):
-        return {k: v for k, v in asdict(self).items() if k not in {"timestamp_policy", "motion", "fusion", "decode"}}
+        return {k: v for k, v in asdict(self).items() if k not in {"timestamp_policy", "motion", "evidence", "decode"}}
 
 
 @dataclass(frozen=True)
@@ -313,8 +310,11 @@ def load_algorithm(path: Path | None) -> AlgorithmConfig:
     if path is None:
         return AlgorithmConfig()
     data = load_toml(path)
+    if isinstance(data.get("fusion"), dict) and "evidence" not in data:
+        data["evidence"] = {k: v for k, v in data.pop("fusion").items()
+                            if k not in {"tile_bins", "occluded_weight"}}
     table(data, {"schema_version", *AlgorithmConfig.__dataclass_fields__})
-    for name, cls in (("motion", MotionConfig), ("fusion", FusionConfig), ("decode", DecodeConfig)):
+    for name, cls in (("motion", MotionConfig), ("evidence", EvidenceConfig), ("decode", DecodeConfig)):
         if name in data:
             table(data[name], cls.__dataclass_fields__)
             data[name] = cls(**data[name])

@@ -7,9 +7,8 @@ A tap may appear in dozens of video frames, while a hold may scroll partly out o
 ```mermaid
 flowchart TD
     obs["Observe note shapes and brightness in video frames"] --> motion["Estimate shared scroll"]
-    obs --> fusion["Combine sightings at a common scroll position"]
-    motion --> fusion
-    fusion --> decode["Select compatible taps and holds in each lane"]
+    obs --> decode["Combine evidence and select compatible notes in each lane"]
+    motion --> decode
     decode -->|Selections and alternatives| draft["Editable draft (draft.json)"]
     obs --> lines["Number observed measure lines from beat zero"]
     lines --> draft
@@ -26,7 +25,7 @@ After locating the panel, the extractor measures brightness and vertical edges r
 
 The estimator compares landmarks of the same type in the same lane across frames. It excludes stationary features from votes for moving scroll and matches landmarks in vertical order, using each at most once per proposed displacement and type within a lane. For a given proposal it takes the median displacement within each contributing lane, then the median across lanes. This limits the influence of a dense run of notes in one lane. If two displacements explain the observations comparably well, their spread contributes to the motion uncertainty. [Motion estimation](../src/ez2rc/v2/motion.py)
 
-Let $S_t$ denote cumulative scroll at frame $t$, $y_J$ the judgment-line row, and $y_t$ the top row of a matched template. Screen rows increase downwards. Fusion uses the verified offset $\delta_k$ for endpoint type $k$, or zero when that offset is unverified. It places the observation at
+Let $S_t$ denote cumulative scroll at frame $t$, $y_J$ the judgment-line row, and $y_t$ the top row of a matched template. Screen rows increase downwards. The decoder uses the verified offset $\delta_k$ for endpoint type $k$, or zero when that offset is unverified. It places the observation at
 
 $$
 q = S_t + y_J - (y_t + \delta_k).
@@ -34,9 +33,9 @@ $$
 
 ![Across six frames, scroll rises from 0 to 60 pixels while the distance to the judgment line falls from 72 to 12 pixels. Their sum stays at 72 pixels.](images/scroll-coordinate.svg)
 
-*Figure 2. In this illustrative example, a head starts 72 pixels above the judgment line with zero endpoint offset. Each frame adds 12 pixels of scroll and closes the gap by 12 pixels, so every sighting lands at $q = 72$.*
+*Figure 1. In this illustrative example, a head starts 72 pixels above the judgment line with zero endpoint offset. Each frame adds 12 pixels of scroll and closes the gap by 12 pixels, so every sighting lands at $q = 72$.*
 
-Fusion distributes each observation between neighboring pixel bins and keeps its source ID. It caps the weight of repeated views and reduces the weight of uncertain motion. It also distinguishes an observed dark gap inside a possible hold from a gap where the recording supplied no usable evidence. [Evidence accumulation](../src/ez2rc/v2/fusion.py)
+In one scan of the observations, the decoder keeps each endpoint's source ID and distributes row brightness between neighboring pixel bins. Repeated displays have a bounded contribution. The decoder distinguishes a dark gap inside a possible hold from a gap with no usable evidence. [Evidence accumulation](../src/ez2rc/v2/decode.py)
 
 ## 3. Selecting taps and holds
 
@@ -65,6 +64,6 @@ The bundled profile's tap, head, and tail timing offsets remain unverified. A he
 
 ## 6. Reproducing an inference
 
-A run records its configuration and stage cache IDs in `.ez2rc/run.json`. With the saved observations, including their frame timestamps,, `reconstruct` can repeat the inference without decoding the recording again. For example, changing only the decoder's ambiguity margin permits a comparison using the same observations, motion estimates, and fused evidence. A change to the templates or analysis interval requires fresh observations. [Run orchestration](../src/ez2rc/v2/runner.py) · [Cache identity and validation](../src/ez2rc/v2/storage.py)
+A run records its configuration and stage cache IDs in `.ez2rc/run.json`. With the saved observations, including their frame timestamps, `reconstruct` can repeat the inference without decoding the recording again. For example, changing only the decoder's ambiguity margin permits a comparison using the same observations and motion estimates. A change to the templates or analysis interval requires fresh observations. [Run orchestration](../src/ez2rc/v2/runner.py) · [Cache identity and validation](../src/ez2rc/v2/storage.py)
 
 The regression tests check individual steps on generated inputs. The lane-decoder test enumerates all compatible selections in small candidate sets and compares their costs with the dynamic program. Timing tests check that missing measure lines preserve gaps in the count. These checks concern the behavior of the algorithms on those inputs. [Decoder tests](../tests/test_v2_decode.py) · [Measure-line tests](../tests/test_v2_barline_grid.py)

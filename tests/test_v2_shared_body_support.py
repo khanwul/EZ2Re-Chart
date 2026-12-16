@@ -10,7 +10,7 @@ from ez2rc.v2 import decode
 from ez2rc.v2.config import DecodeConfig,load_song,load_profile,load_algorithm
 from ez2rc.v2.decode import BodyEvidence,endpoint_footprints,shared_body_footprints,union_ranges
 from ez2rc.v2.observation import cache_key,template_shapes
-from ez2rc.v2.storage import CacheError,CacheWriter,canonical
+from ez2rc.v2.storage import CacheError, canonical
 from ez2rc.v2.runner import execute
 from v2_fixtures import fixture
 import v2_decode_fixtures as fixtures
@@ -106,9 +106,9 @@ class SharedBodySupportTest(unittest.TestCase):
 
     def test_fractional_mask_union_matches_scalar_pixel_integrals(self):
         q=np.array([-2,0,4,6.]);support=np.array([.2,.6,.4,.8])
-        cells={'index':np.column_stack([np.zeros(4,int),q/2]),'weight_sum':np.zeros((4,4)),
-               'score_sum':np.zeros((4,4)),'visibility_weight':np.zeros((4,4,5))}
-        cells['weight_sum'][:,3]=support;cells['visibility_weight'][:,3,1]=support;cells['score_sum'][:,3]=support*.6
+        cells={'index':q/2,'weight_sum':np.zeros(4),
+               'score_sum':np.zeros(4),'usable_weight':np.zeros(4)}
+        cells['weight_sum'][:]=support;cells['usable_weight'][:]=support;cells['score_sum'][:]=support*.6
         masks=[[-1.5,.3],[0,1.5],[4.25,7.3],[5.,6.]]
         merged=union_ranges(masks)
         body=BodyEvidence(cells,2.,DecodeConfig(),endpoint_footprints=masks)
@@ -126,18 +126,6 @@ class SharedBodySupportTest(unittest.TestCase):
         flags[:]=0
         endpoint_footprints([endpoint],ledger,flags,[12.]*3,[0.]*3)
         self.assertIsNone(endpoint['template_footprint_px'])
-
-    def test_cache_validation_rejects_mask_and_overlap_tampering(self):
-        data=accounted_scene([(48,[.96,.12,.82])],[(20,48)])
-        decode._validate_lane(0,data,DecodeConfig(),1.)
-        for field in ('mask','negative','too_large','missing'):
-            bad=deepcopy(data);body=next(c['body'] for c in bad['candidates'] if c['body'])
-            if field=='mask':bad['shared_body_footprints_px']=[[0.,100.]]
-            if field=='negative':body['endpoint_overlap_supported_px']=-1
-            if field=='too_large':body['endpoint_overlap_supported_px']=body['supported_bright_px']+1
-            if field=='missing':del body['endpoint_overlap_supported_px']
-            with self.subTest(field=field),self.assertRaises(CacheError):decode._validate_lane(0,bad,DecodeConfig(),1.)
-
 
 class TemplateGeometryTest(unittest.TestCase):
     def test_geometry_is_keyed_and_validated_with_legacy_fallback(self):
@@ -172,18 +160,3 @@ class TemplateGeometryTest(unittest.TestCase):
             cache=decode.open_decode(second/'artifacts/decode')
             self.assertEqual(cache.manifest['metadata']['body_overlap_policy'],'shared_supported_template_footprints')
             self.assertEqual(old,[canonical(x) for x in decode.lanes(cache)])
-
-    def test_cache_cannot_claim_overlap_accounting_without_its_lane_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);song,_=fixture(root)
-            code,run=execute(song,output_root=root/'out');self.assertEqual(code,2)
-            cache=decode.open_decode(run/'artifacts/decode')
-            metadata=deepcopy(cache.manifest['metadata'])
-            metadata['body_overlap_policy']='unavailable_template_geometry'
-            with CacheWriter(root/'corrupt',cache.manifest['key']) as writer:
-                for chunk in cache.chunks():writer.append(**chunk)
-                corrupted=writer.commit(metadata)
-            with self.assertRaisesRegex(CacheError,'overlap policy'):decode.open_decode(corrupted.path)
-
-
-if __name__=='__main__':unittest.main()

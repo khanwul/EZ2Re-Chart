@@ -1,37 +1,34 @@
 """Algebraic reward conservation on procedural brightness fields."""
-from copy import deepcopy
 import unittest
 
 import numpy as np
 
 from ez2rc.v2 import decode
 from ez2rc.v2.config import DecodeConfig
-from ez2rc.v2.storage import CacheError
 from v2_decode_fixtures import scene, selected
 
 
 def field(length, *, absent=(), unavailable=(), masks=None, weight=1.):
     q = np.arange(length)
-    cells = {'index': np.column_stack((q * 0, q)),
-             'score_sum': np.zeros((length, 4)), 'weight_sum': np.zeros((length, 4)),
-             'visibility_weight': np.zeros((length, 4, 5))}
-    cells['score_sum'][:, 3] = .6 * weight
-    cells['weight_sum'][:, 3] = weight
-    cells['visibility_weight'][:, 3, 1] = weight
+    cells = {'index': q,
+             'score_sum': np.zeros(length), 'weight_sum': np.zeros(length),
+             'usable_weight': np.zeros(length)}
+    cells['score_sum'][:] = .6 * weight
+    cells['weight_sum'][:] = weight
+    cells['usable_weight'][:] = weight
     for a, b in absent:
-        cells['score_sum'][a:b, 3] = 0
+        cells['score_sum'][a:b] = 0
     for a, b in unavailable:
-        cells['score_sum'][a:b, 3] = 0
-        cells['weight_sum'][a:b, 3] = 0
-        cells['visibility_weight'][a:b, 3, 1] = 0
+        cells['score_sum'][a:b] = 0
+        cells['weight_sum'][a:b] = 0
+        cells['usable_weight'][a:b] = 0
     return decode.BodyEvidence(cells, 1., DecodeConfig(), endpoint_footprints=masks)
 
 
 def body_reward(body, start, end, *, body_only=False):
     terms = decode.interval_cost([] if body_only else [{'utility': 0.}], 0,
                                  body.summary(start, end), body.config)
-    return -sum(terms[k] for k in ('body_support', 'body_support_shortfall',
-                                  'endpoint_body_overlap', 'body_run_allocation') if k in terms)
+    return -terms['body_support']
 
 
 class BodyRunAllocationTest(unittest.TestCase):
@@ -96,24 +93,3 @@ class BodyRunAllocationTest(unittest.TestCase):
     def test_supported_touching_notes_still_keep_separate_endpoints(self):
         data = scene([(20, 1), (80, 2), (80, 1), (140, 2)], [(20, 140)])
         self.assertEqual(selected(data), [('longnote', 20., 80.), ('longnote', 80., 140.)])
-        decode._validate_lane(0, data, DecodeConfig(), 1.)
-
-    def test_validation_rejects_changed_runs_scales_and_allocation_costs(self):
-        data = scene([(20, 1), (80, 2), (80, 1), (140, 2)], [(20, 140)])
-        for field in ('runs', 'shortened_run', 'scale', 'cost'):
-            bad = deepcopy(data)
-            candidate = next(c for c in bad['candidates'] if c['selected'])
-            if field == 'runs':
-                bad['body_support_runs_px'] = [[20., 80.], [80., 140.]]
-            elif field == 'shortened_run':
-                bad['body_support_runs_px'] = [[20., 100.]]
-            elif field == 'scale':
-                candidate['body']['reward_scale_px'] *= 2
-            else:
-                candidate['cost_terms']['body_run_allocation'] = 0.
-            with self.subTest(field=field), self.assertRaises(CacheError):
-                decode._validate_lane(0, bad, DecodeConfig(), 1.)
-
-
-if __name__ == '__main__':
-    unittest.main()

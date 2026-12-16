@@ -30,26 +30,25 @@ def scene(points, bodies=(), *, unavailable=(), occluded=(), absent=(), bounds=(
     meta = {'grid_px': 1., 'endpoint_timing_error_px': list(calibration_errors),
             'observation_position_error_px': None}
     bins = np.arange(*bounds)
-    cells = {'index': np.column_stack((np.zeros(len(bins), int), bins)),
-             'score_sum': np.zeros((len(bins), 4)), 'weight_sum': np.zeros((len(bins), 4)),
-             'visibility_weight': np.zeros((len(bins), 4, 5))}
-    cells['weight_sum'][:, 3] = 1
-    cells['visibility_weight'][:, 3, 1] = 1
+    cells = {'index': bins,
+             'score_sum': np.zeros(len(bins)), 'weight_sum': np.zeros(len(bins)),
+             'usable_weight': np.zeros(len(bins))}
+    cells['weight_sum'][:] = 1
+    cells['usable_weight'][:] = 1
     for a, b in bodies:
-        cells['score_sum'][(bins >= a) & (bins < b), 3] = .6
+        cells['score_sum'][(bins >= a) & (bins < b)] = .6
     for a, b in absent:
-        cells['score_sum'][(bins >= a) & (bins < b), 3] = 0
+        cells['score_sum'][(bins >= a) & (bins < b)] = 0
     for a, b in unavailable:
         at = (bins >= a) & (bins < b)
-        cells['score_sum'][at, 3] = 0
-        cells['weight_sum'][at, 3] = 0
-        cells['visibility_weight'][at, 3] = 0
+        cells['score_sum'][at] = 0
+        cells['weight_sum'][at] = 0
+        cells['usable_weight'][at] = 0
     for a, b in occluded:
         at = (bins >= a) & (bins < b)
-        cells['score_sum'][at, 3] = 0
-        cells['visibility_weight'][at, 3, 1] = 0
-        cells['visibility_weight'][at, 3, 4] = 1
-    for key in ('score_sum', 'weight_sum', 'visibility_weight'):
+        cells['score_sum'][at] = 0
+        cells['usable_weight'][at] = 0
+    for key in ('score_sum', 'weight_sum', 'usable_weight'):
         cells[key] *= body_weight
     sites, eps = endpoint_sites(0, ledger, np.tile(scores, (frame_count, 1)), np.tile(marks, (frame_count, 1)), clock, meta, config)
     return summarize_lane(0, sites, eps, BodyEvidence(cells, 1., config), config)

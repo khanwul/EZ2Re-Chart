@@ -17,7 +17,6 @@ from .config import load_algorithm, load_profile, load_song
 from .contracts import Metadata, STAGES
 from .observation import collect, open_observations
 from .motion import estimate
-from .fusion import accumulate
 from .decode import infer, output_events
 from .storage import Cache, digest, file_hash, safe_component, write_json
 from .barline_grid import infer_barline_grid
@@ -133,7 +132,7 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
                                         "algorithm_version": observations.manifest["key"]["algorithm_version"]}
         attach_cache(observations, root / "artifacts/observations")
         motion = None
-        for active in ("motion", "fusion", "decode"):
+        for active in ("motion", "decode"):
             report(f"{active}: processing")
             run["stages"][active]["status"] = "running"
             write_json(root / "run.json", run)
@@ -141,11 +140,8 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
             if active == "motion":
                 cache, reused = estimate(observations, algorithm.motion, cache_root or output_root / ".cache", progress=progress)
                 motion = cache
-            elif active == "fusion":
-                cache, reused = accumulate(observations, motion, algorithm.fusion, cache_root or output_root / ".cache", progress=progress)
-                fusion = cache
             else:
-                cache, reused = infer(observations, motion, fusion, algorithm.decode, cache_root or output_root / ".cache", progress=progress)
+                cache, reused = infer(observations, motion, algorithm.evidence, algorithm.decode, cache_root or output_root / ".cache", progress=progress)
                 decoded = cache
             run["cost"][f"{active}_seconds"] = time.monotonic() - stage_started
             run["stages"][active] = {"status": "complete", "cache_id": cache.id, "reused": reused,

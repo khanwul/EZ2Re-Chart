@@ -7,8 +7,8 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from ez2rc.v2.config import AlgorithmConfig, FusionConfig, MotionConfig, load_algorithm, load_profile, load_song
-from ez2rc.v2.fusion import visibility
+from ez2rc.v2.config import AlgorithmConfig, EvidenceConfig, MotionConfig, load_algorithm, load_profile, load_song
+from ez2rc.v2.decode import visibility
 from ez2rc.v2.motion import landmarks
 from ez2rc.v2.observation import cache_key, collect, observe_frame, open_observations
 from ez2rc.v2.storage import CacheError
@@ -31,8 +31,7 @@ class TopContinuationTest(unittest.TestCase):
             _, score, _, xy = cv2.minMaxLoc(result)
             self.assertAlmostEqual(observed['scores'][0, k], score)
             self.assertEqual(observed['positions'][0, k].tolist(), [12 + xy[0], xy[1]])
-        category, weight = visibility(observed['flags'][:1], FusionConfig())
-        self.assertEqual(category.tolist(), [[2] * 3])
+        weight = visibility(observed['flags'][:1], EvidenceConfig())
         self.assertEqual(weight.tolist(), [[.25] * 3])
         motion = landmarks(observed, {'lanes': [{}], 'effect_top': 65}, MotionConfig())
         self.assertFalse(any(row[2] == 0 for row in motion))
@@ -67,8 +66,7 @@ class TopContinuationTest(unittest.TestCase):
                 self.assertGreater(observed['edge'][0, 3], AlgorithmConfig().edge_threshold)
                 self.assertTrue(np.all(observed['scores'][0, :3] > .95))
                 self.assertEqual(observed['flags'][0].tolist(), [5] * 3)
-                category, weight = visibility(observed['flags'][:1], FusionConfig())
-                self.assertEqual(category.tolist(), [[2] * 3])
+                weight = visibility(observed['flags'][:1], EvidenceConfig())
                 self.assertEqual(weight.tolist(), [[.25] * 3])
                 motion = landmarks(observed, {'lanes': [{}], 'effect_top': top + 65}, MotionConfig())
                 self.assertFalse(any(row[2] == 0 for row in motion))

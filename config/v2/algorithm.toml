@@ -21,11 +21,9 @@ history_frames = 8
 ambiguity_ratio = 0.90
 repeat_difference = 0.75
 
-[fusion]
+[evidence]
 grid_px = 1.0
-tile_bins = 2048
 unknown_weight = 0.5
-occluded_weight = 0.1
 clipped_weight = 0.25
 effect_weight = 0.0
 repeat_group_cap = 1.0
@@ -36,7 +34,7 @@ inferred_motion_weight = 0.25
 endpoint_radius_px = 2.0
 # Reliable peaks anchor association; weaker rows are still retained.
 association_similarity = 0.70
-# Usable fusion weight needed for full endpoint and body support.
+# Usable observation weight needed for full endpoint and body support.
 support_weight = 1.0
 note_cost = 0.8
 endpoint_reward = 2.0

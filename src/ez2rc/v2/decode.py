@@ -8,36 +8,33 @@ without a beam or a duration cutoff. Storage tiles are only ingestion batches.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-import codecs
 from dataclasses import asdict
 import heapq
-import json
 import math
 from pathlib import Path
 
 import numpy as np
 
-from .config import DecodeConfig, read_position_calibration
+from .config import DecodeConfig, EvidenceConfig
 from .motion import STATUS, timeline
 from .observation import template_shapes
-from .storage import Cache, CacheError, CacheWriter, canonical, digest, stage_key
+from .storage import Cache, CacheError, CacheWriter, digest, stage_key
 
-VERSION = "lane-interval-dp-10"
+VERSION = "lane-interval-dp-11"
 KINDS = ("tap", "head", "tail")
 
 
-def cache_key(observations, motion, fusion, config):
-    return stage_key("decode", VERSION, asdict(config), (observations.id, motion.id, fusion.id))
+def cache_key(observations, motion, evidence, config):
+    return stage_key("decode", VERSION, {"evidence": asdict(evidence), "decode": asdict(config)}, (observations.id, motion.id))
 
 
-def ordered_dp(size, candidates, margin, *, verify=False):
+def ordered_dp(size, candidates, margin):
     """Exact shortest paths in a DAG with zero-cost noise edges.
 
     Candidate [lo, hi] consumes inclusive resource tokens. Adjacent, disjoint
     resources may touch at the same q. Marginals are whole-lane costs, not
     probabilities. Replacement costs use edges crossing the selected edge's
     first cut, so they also include the all-noise alternative.
-    Verification compares derived fields without changing or copying candidates.
     """
     outgoing = [[] for _ in range(size)]
     for i, c in enumerate(candidates):
@@ -73,14 +70,8 @@ def ordered_dp(size, candidates, margin, *, verify=False):
             excess_cost = max(0., path_cost - best)
             chosen = i in selected
             competitive = excess_cost <= margin + 1e-10
-            if verify:
-                if (c['path_cost'] != path_cost or c['excess_cost'] != excess_cost
-                        or c['selected'] != chosen or c['competitive'] != competitive
-                        or not chosen and c['exclusion_cost'] is not None):
-                    raise ValueError('invalid path or alternative cost')
-            else:
-                c.update(path_cost=path_cost, excess_cost=excess_cost, selected=chosen,
-                         competitive=competitive, exclusion_cost=None)
+            c.update(path_cost=path_cost, excess_cost=excess_cost, selected=chosen,
+                     competitive=competitive, exclusion_cost=None)
             heapq.heappush(heap, (path_cost, i, c['hi']))
         for i in outgoing[u]:
             if i not in selected:
@@ -93,11 +84,7 @@ def ordered_dp(size, candidates, margin, *, verify=False):
             alternative = float(forward[u] + backward[u + 1])
             if heap:
                 alternative = min(alternative, heap[0][0])
-            if verify:
-                if candidates[i]['exclusion_cost'] != alternative:
-                    raise ValueError('invalid path or alternative cost')
-            else:
-                candidates[i]['exclusion_cost'] = alternative
+            candidates[i]['exclusion_cost'] = alternative
             for entry in held:
                 heapq.heappush(heap, entry)
     return best
@@ -128,19 +115,19 @@ class BodyEvidence:
     """
     def __init__(self, cells, grid, config, clock=None, endpoint_footprints=None):
         self.grid, self.config = grid, config
-        self.q = cells['index'][:, 1].astype(float) * grid
-        self.errors = cells['error_px'][:, 3] if 'error_px' in cells else np.zeros(len(self.q))
-        self.frame_min = cells['frame_min'][:, 3] if 'frame_min' in cells else np.full(len(self.q), -1)
-        self.frame_max = cells['frame_max'][:, 3] if 'frame_max' in cells else np.full(len(self.q), -1)
+        self.q = cells['index'].astype(float) * grid
+        self.errors = cells['error_px'] if 'error_px' in cells else np.zeros(len(self.q))
+        self.frame_min = cells['frame_min'] if 'frame_min' in cells else np.full(len(self.q), -1)
+        self.frame_max = cells['frame_max'] if 'frame_max' in cells else np.full(len(self.q), -1)
         self.ambiguous_frames = (clock['frame_id'][clock['status'] == STATUS['ambiguous']]
                                  if clock is not None else np.array([], np.int64))
-        w = cells['weight_sum'][:, 3]
-        mean = np.divide(cells['score_sum'][:, 3], w, out=np.zeros_like(w), where=w > 0)
-        visible = cells['visibility_weight'][:, 3, :2].sum(axis=1)
+        w = cells['weight_sum']
+        mean = np.divide(cells['score_sum'], w, out=np.zeros_like(w), where=w > 0)
+        visible = cells['usable_weight']
         trust = np.divide(visible, w, out=np.zeros_like(w), where=w > 0)
         bright = np.clip((mean - config.body_dark) / (config.body_bright - config.body_dark), 0, 1) * trust
         dark = np.clip((config.body_bright - mean) / (config.body_bright - config.body_dark), 0, 1) * trust
-        # Fusion has already capped repeated frames and duplicate seeds. Use
+        # Accumulation has already capped repeated frames and duplicate seeds. Use
         # its usable weight on the same support scale as typed endpoints, not
         # raw frame count. Keep the raw bright integral and run boundaries.
         supported = bright * np.minimum(1., visible / config.support_weight)
@@ -204,9 +191,6 @@ class BodyEvidence:
                 'reward_scale_px': self.reward_scale.scale(start, end, scale),
                 'fusion_error_px': float(self.errors[left:right].max()) if right > left else None,
                 'frame_bounds': [first, last], 'motion_ambiguous': uncertain,
-                'cost': float(self.config.absence_cost_per_px * max(0., dark)
-                              + self.config.unavailable_cost_per_px * unavailable
-                              - self.config.body_reward * supported_fraction),
                 'evidence_ref': {'kind': 'body', 'bin_start': int(np.floor(start / self.grid)),
                                  'bin_end_exclusive': int(np.ceil(end / self.grid))}}
         if self.endpoint_footprints is not None:
@@ -442,10 +426,6 @@ def endpoint_sites(lane, ledger, scores, flags, clock, meta, config):
                           'observation_ids': refs,
                           'search_boundary_observation_ids': [ref for ref, i in zip(refs, indices)
                                                               if not interior[i, kind]],
-                          'evidence_refs': [f'l{lane}:q{b}:k{kind}' for b in sorted({b for i in indices
-                              if ledger['endpoint_weight'][i, kind] > 0
-                              for b in (int(np.floor(ledger['endpoint_q'][i, kind] / meta['grid_px'])),
-                                        int(np.ceil(ledger['endpoint_q'][i, kind] / meta['grid_px'])))})],
                           'reason': None if has_localization else 'no unclipped, interior endpoint localization'}
                     endpoints.append(ep); site['endpoint_ids'].append(ep['id'])
             sites.append(site)
@@ -510,19 +490,11 @@ def interval_cost(endpoints, missing, body, config):
             'endpoint_support': -config.endpoint_reward * sum(e['utility'] for e in endpoints),
             'additional_endpoint': config.additional_endpoint_cost * max(0, len(endpoints) - 1),
             'missing_endpoint': config.missing_endpoint_cost * missing,
-            'body_support': -reward * body['support_fraction'] if body else 0.,
-            'body_support_shortfall': reward * (body['support_fraction'] - body['supported_fraction']) if body else 0.,
             'body_absence': config.absence_cost_per_px * body['absent_px'] if body else 0.,
             'body_unavailable': config.unavailable_cost_per_px * body['unavailable_px'] if body else 0.}
-    if body is not None and 'endpoint_overlap_supported_px' in body:
-        terms['endpoint_body_overlap'] = reward * body['endpoint_overlap_supported_px'] / body['support_scale_px']
     if body is not None:
-        # A shorter hypothesis may consume only its share of a continuous run.
-        # Use the same independent brightness after template-overlap accounting;
-        # absence, unavailable coverage and endpoint evidence keep their costs.
         independent = body['supported_bright_px'] - body.get('endpoint_overlap_supported_px', 0.)
-        terms['body_run_allocation'] = reward * independent * (
-            1 / body['support_scale_px'] - 1 / body['reward_scale_px'])
+        terms['body_support'] = -reward * independent / body['reward_scale_px']
     return terms
 
 
@@ -694,339 +666,223 @@ def summarize_lane(lane, sites, endpoints, body, config, *, progress=None):
                          'policy': 'all coordinate tiles retained until lane inference; no storage-edge endpoints'}}
 
 
-def _lane_input(observations, fusion, lane):
-    # Only scalar endpoint records and one lane of cells remain resident. Dense
-    # per-frame images/projections are discarded as each source chunk is read.
-    obs = {k: [] for k in ('candidate_index', 'scores', 'flags', 'positions')}
-    foreground = []
-    parameters = observations.manifest['key']['parameters']
-    shapes = template_shapes(parameters)
-    algorithm = parameters.get('algorithm', {})
-    profile_lane = observations.manifest['metadata']['profile']['lanes'][lane]
-    for chunk in observations.chunks():
-        keep = chunk['candidate_index'][:, 1] == lane
-        for k in obs:
-            obs[k].append(chunk[k][keep])
-        if shapes is not None and 'brightness_threshold' in algorithm:
-            foreground.append(endpoint_foreground(chunk, lane, [shapes[lane][k][0] for k in KINDS],
-                                                   profile_lane['roi'][1], algorithm['brightness_threshold']))
-    obs = {k: np.concatenate(v) for k, v in obs.items()}
-    ledger, cells = {}, {}
-    for chunk in fusion.chunks():
-        endpoint_mask = chunk['endpoint_index'][:, 1] == lane
-        cell_mask = chunk['index'][:, 0] == lane
-        for k, value in chunk.items():
-            target, keep = (ledger, endpoint_mask) if k.startswith('endpoint') else (cells, cell_mask)
-            target.setdefault(k, []).append(value[keep])
-    ledger = {k: np.concatenate(v) for k, v in ledger.items()}
-    cells = {k: np.concatenate(v) for k, v in cells.items()}
-    if not np.array_equal(obs['candidate_index'], ledger['endpoint_index']):
-        raise ValueError('decode endpoint ledger does not match original observations')
-    if foreground:
-        ledger['endpoint_foreground'] = np.concatenate(foreground)
-    # A maximum at the edge of a seed's search window is not evidence of a
-    # second local peak: another seed may see the higher adjacent maximum.
-    # Preserve it, but do not let it split a supported site. This uses raw
-    # screen coordinates, independently of kind-specific timing corrections.
-    radius = observations.manifest['key']['parameters'].get('algorithm', {}).get('search_radius_px')
-    if radius is not None:
-        top = observations.manifest['metadata']['profile']['lanes'][lane]['roi'][1]
-        seeds = obs['candidate_index'][:, 2] + top
-        ledger['endpoint_peak_interior'] = np.abs(obs['positions'][:, :, 1] - seeds[:, None]) < radius
-    order = np.argsort(cells['index'][:, 1], kind='stable')
-    return ledger, obs['scores'], obs['flags'], {k: v[order] for k, v in cells.items()}
+def visibility(flags, config):
+    """A judgment effect takes precedence over clipping at the viewport edge."""
+    weights = np.where(flags & 4, config.unknown_weight, 1.)
+    return np.where(flags & 2, config.effect_weight, np.where(flags & 1, config.clipped_weight, weights))
 
 
-def _infer_lane(observations, fusion, lane, clock, meta, config, *, progress=None):
-    report = progress or (lambda message: None)
-    report(f"decode / lane {lane + 1}: loading evidence")
-    ledger, scores, flags, cells = _lane_input(observations, fusion, lane)
-    report(f"decode / lane {lane + 1}: associating endpoints")
-    sites, endpoints = endpoint_sites(lane, ledger, scores, flags, clock, meta, config)
-    report(f"decode / lane {lane + 1}: measuring note bodies")
-    shapes = template_shapes(observations.manifest['key']['parameters'])
+class BodyCells:
+    """Interpolate neighboring rows before capping each repeated display group."""
+
+    def __init__(self, profile, config):
+        self.config = config
+        _, top, _, bottom = profile['lanes'][0]['roi']
+        rows = np.arange(top, bottom)
+        self.local = profile['judge_y'] - rows
+        flags = np.full(len(rows), 4, np.uint8)
+        flags[[0, -1]] |= 1
+        flags[rows >= profile['effect_top']] |= 2
+        self.weights = visibility(flags, config)
+        self.usable = (flags & 3) == 0
+        self.lanes = len(profile['lanes'])
+        self.blocks = {}
+        self.pending = []
+        self.group = None
+
+    def add(self, image, frame, group, scroll, error, scale):
+        if group != self.group:
+            self.flush()
+            self.group = group
+        if scale == 0:
+            return
+        q = (scroll + self.local) / self.config.grid_px
+        lower = np.floor(q).astype(np.int64)
+        frac = q - lower
+        row = np.tile(np.arange(len(q)), 2)
+        w = np.tile(self.weights * scale, 2) * np.r_[1-frac, frac]
+        keep = np.flatnonzero(w > 0)
+        if not len(keep):
+            return
+        bins = np.r_[lower, lower+1]
+        order = keep[np.argsort(bins[keep], kind='stable')]
+        bins, w, row = bins[order], w[order], row[order]
+        starts = np.r_[0, np.flatnonzero(np.diff(bins)) + 1]
+        mass = np.add.reduceat(w, starts)
+        visible = np.add.reduceat(w * self.usable[row], starts)
+        scores = np.add.reduceat(image[:, row].astype(float) / 255. * w, starts, axis=1) / mass
+        self.pending.append((bins[starts], mass, visible, scores, frame, error))
+
+    def flush(self):
+        if not self.pending:
+            return
+        # A group may span chunks and move fractionally. For each bin and lane
+        # keep the most visible sample, breaking equal weights by brightness.
+        bins, mass, visible, scores, frames, errors = zip(*self.pending)
+        at, mass, visible = map(np.concatenate, (bins, mass, visible))
+        scores = np.concatenate(scores, axis=1)
+        sizes = list(map(len, bins))
+        frames, errors = np.repeat(frames, sizes), np.repeat(errors, sizes)
+        if len(bins) > 1:
+            order = np.lexsort((-scores, -np.broadcast_to(mass, scores.shape), np.broadcast_to(at, scores.shape)))
+            first = np.r_[True, np.diff(at[order[0]]) != 0]
+            pick = order[:, first]
+            scores = np.take_along_axis(scores, pick, axis=1)
+            at = at[pick[0]]
+            mass, visible, frames, errors = (v[pick] for v in (mass, visible, frames, errors))
+        self.pending.clear()
+        weight = np.minimum(mass, self.config.repeat_group_cap)
+        values = np.stack(np.broadcast_arrays(weight, weight*scores, visible*(weight/mass),
+                                              errors+self.config.grid_px, frames, frames))
+        # Allocate only reached ranges. Large gaps do not imply dark cells.
+        ids, slots = np.divmod(at, 4096)
+        for block in np.unique(ids):
+            mask = ids == block
+            cells = self.blocks.get(block)
+            if cells is None:
+                cells = self.blocks[block] = np.zeros((6, self.lanes, 4096))
+                cells[4] = np.inf
+            pos, value = slots[mask], values[:, :, mask]
+            cells[:3, :, pos] += value[:3]
+            cells[3, :, pos] = np.maximum(cells[3, :, pos], value[3].T)
+            cells[4, :, pos] = np.minimum(cells[4, :, pos], value[4].T)
+            cells[5, :, pos] = value[5].T
+
+    def lane(self, lane):
+        self.flush()
+        names = ('weight_sum', 'score_sum', 'usable_weight', 'error_px', 'frame_min', 'frame_max')
+        parts = []
+        for block, cells in sorted(self.blocks.items()):
+            loc = np.flatnonzero(cells[0, lane] > 0)
+            parts.append(np.vstack((block*4096 + loc, cells[:, lane, :][:, loc])))
+        data = np.hstack(parts) if parts else np.empty((7, 0))
+        return dict(zip(('index', *names), data))
+
+
+def lane_inputs(observations, clock, config):
+    """Distribute all endpoints and body evidence in one observation scan."""
+    profile = observations.manifest['metadata']['profile']
+    params = observations.manifest['key']['parameters']
+    shapes = template_shapes(params)
+    algorithm = params.get('algorithm', {})
+    radius = algorithm.get('search_radius_px')
+    calibrations = [profile['calibration'][k] for k in KINDS]
+    offsets = np.array([c.get('offset_px', 0.) if c['status'] == 'verified' else 0. for c in calibrations])
+    errors = np.array([c.get('error_px', 0.) if c['status'] == 'verified' else 0. for c in calibrations])
+    weak = np.isin(clock['status'], [STATUS[s] for s in ('single_lane', 'ambiguous', 'extrapolated')])
+    scales = np.where(clock['status'] == STATUS['unresolved'], 0., np.where(weak, config.inferred_motion_weight, 1.))
+    body = BodyCells(profile, config)
+    records = [[] for _ in profile['lanes']]
+    start = 0
+    for chunk in observations.chunks(columns=('frame_id', 'timestamp_ms', 'projection', 'repeat_candidate_group',
+                                              'candidate_index', 'scores', 'flags', 'positions')):
+        stop = start + len(chunk['frame_id'])
+        if any(not np.array_equal(clock[k][start:stop], chunk[k]) for k in ('frame_id', 'timestamp_ms')):
+            raise ValueError('decode frame timeline differs from motion')
+        groups = np.where(clock['repeat_confirmed'][start:stop], clock['repeat_group'][start:stop],
+                          chunk['repeat_candidate_group'])
+        for i, image in enumerate(chunk['projection']):
+            j = start + i
+            body.add(image, clock['frame_id'][j], groups[i], clock['scroll_px'][j], clock['error_px'][j], scales[j])
+        for lane, dest in enumerate(records):
+            mask = chunk['candidate_index'][:, 1] == lane
+            index, y = chunk['candidate_index'][mask], chunk['positions'][mask, :, 1]
+            flags = chunk['flags'][mask]
+            local = np.searchsorted(chunk['frame_id'], index[:, 0])
+            at = start + local
+            rows = dict(endpoint_index=index, scores=chunk['scores'][mask], flags=flags,
+                        endpoint_q=clock['scroll_px'][at, None] + profile['judge_y'] - y - offsets,
+                        endpoint_weight=visibility(flags, config) * scales[at, None],
+                        endpoint_error_px=clock['error_px'][at, None] + errors, endpoint_group=groups[local])
+            top = profile['lanes'][lane]['roi'][1]
+            if radius is not None:
+                rows['endpoint_peak_interior'] = np.abs(y - (index[:, 2:3] + top)) < radius
+            if shapes is not None and 'brightness_threshold' in algorithm:
+                heights = [shapes[lane][k][0] for k in KINDS]
+                rows['endpoint_foreground'] = endpoint_foreground(chunk, lane, heights, top, algorithm['brightness_threshold'])
+            dest.append(rows)
+        start = stop
+    if start != len(clock['frame_id']):
+        raise ValueError('decode motion frame count differs')
+    for lane, parts in enumerate(records):
+        ledger = {k: np.concatenate([part[k] for part in parts]) for k in parts[0]}
+        parts.clear()
+        yield lane, ledger, body.lane(lane), offsets
+
+
+def decode_lane(lane, ledger, cells, offsets, shapes, clock, meta, config, progress):
+    sites, endpoints = endpoint_sites(lane, ledger, ledger['scores'], ledger['flags'], clock, meta, config)
     footprints = None
     if shapes is not None:
         heights = [shapes[lane][kind][0] for kind in KINDS]
-        offsets = [meta['calibration'][kind].get('offset_px', 0.)
-                   if meta['calibration'][kind]['status'] == 'verified' else 0. for kind in KINDS]
-        endpoint_footprints(endpoints, ledger, flags, heights, offsets)
+        endpoint_footprints(endpoints, ledger, ledger['flags'], heights, offsets)
         footprints = shared_body_footprints(sites, endpoints, config)
-    return summarize_lane(lane, sites, endpoints,
-                          BodyEvidence(cells, meta['grid_px'], config, clock, footprints), config, progress=progress)
+    body = BodyEvidence(cells, meta['grid_px'], config, clock, footprints)
+    result = summarize_lane(lane, sites, endpoints, body, config, progress=progress)
+    competitive = [c for c in result['candidates'] if c['competitive']]
+    needed = {c[k] for c in competitive for k in ('start', 'end')}
+    return {'lane': lane, 'events': result['events'], 'candidates': competitive,
+            'endpoints': [e for e in endpoints if e['id'] in needed]}
 
 
-def infer(observations: Cache, motion: Cache, fusion: Cache, config: DecodeConfig, root: Path, *, progress=None):
+def infer(observations: Cache, motion: Cache, evidence: EvidenceConfig, config: DecodeConfig, root: Path, *, progress=None):
     from .progress import WorkProgress
-    if (motion.manifest['key']['parents'] != [observations.id]
-            or fusion.manifest['key']['parents'] != [observations.id, motion.id]):
+    if motion.manifest['key']['parents'] != [observations.id]:
         raise ValueError('decode parent lineage mismatch')
-    declaration = observations.manifest['metadata'].get('position_calibration')
-    if fusion.manifest['metadata'].get('position_calibration') != declaration:
-        raise ValueError('decode position declaration differs between parents')
-    key = cache_key(observations, motion, fusion, config)
+    key = cache_key(observations, motion, evidence, config)
     try:
-        cached = open_decode(root / 'decode' / digest(key), key)
-        if cached.manifest['metadata'].get('position_calibration') != declaration:
-            raise CacheError('decode position declaration differs from its observation parent')
-        return cached, True
+        return open_decode(root / 'decode' / digest(key), key), True
     except CacheError:
         pass
     clock = timeline(motion)
-    meta = {**fusion.manifest['metadata'],
-            'repeat_group_cap': fusion.manifest['key']['parameters']['repeat_group_cap']}
+    info = observations.manifest['metadata']
+    profile = info['profile']
+    shapes = template_shapes(observations.manifest['key']['parameters'])
+    meta = dict(grid_px=evidence.grid_px, repeat_group_cap=evidence.repeat_group_cap,
+                lane_count=len(profile['lanes']), observation_position_error_px=info.get('position_error_px'),
+                endpoint_timing_error_px=[profile['calibration'][k].get('error_px') for k in KINDS])
     counts = dict.fromkeys(('resolved', 'ambiguous', 'incomplete'), 0)
-    candidate_count = endpoint_count = 0
     with CacheWriter(root, key) as writer:
         work = WorkProgress(progress, 'decode / lanes', meta['lane_count'], 'lanes')
-        for lane in range(meta['lane_count']):
-            result = _infer_lane(observations, fusion, lane, clock, meta, config, progress=progress)
+        for lane, ledger, cells, offsets in lane_inputs(observations, clock, evidence):
+            if progress:
+                progress(f"decode / lane {lane + 1}: associating endpoints")
+            result = decode_lane(lane, ledger, cells, offsets, shapes, clock, meta, config, progress)
+            for event in result['events']:
+                counts[event['status']] += 1
+            writer.append_lane(result)
             work.update(lane + 1)
-            for e in result['events']:
-                counts[e['status']] += 1
-            candidate_count += len(result['candidates']); endpoint_count += len(result['endpoints'])
-            writer.append(payload=np.frombuffer(canonical(result), dtype=np.uint8))
-            # Release this lane before constructing the next or validating the
-            # published payload. No inference boundary is introduced within it.
-            del result
-        if progress:
-            progress('decode: saving and validating cache')
         return writer.commit({'observation_cache_id': observations.id, 'motion_cache_id': motion.id,
-                              'fusion_cache_id': fusion.id, 'lane_count': meta['lane_count'],
-                              'event_status_counts': counts, 'candidate_count': candidate_count,
-                              'endpoint_count': endpoint_count,
-                              **({'position_calibration': dict(meta['position_calibration'])} if 'position_calibration' in meta else {}),
-                              'grid_px': meta['grid_px'],
-                              'coordinate': 'relative scroll pixels; never milliseconds or beats',
-                              'cost_semantics': 'heuristic additive costs, not probabilities',
-                              'endpoint_support_policy': 'correlation_with_matched_patch_brightness_support',
-                              'body_overlap_policy': ('shared_supported_template_footprints'
-                                  if template_shapes(observations.manifest['key']['parameters']) is not None
-                                  else 'unavailable_template_geometry'),
-                              'body_reward_policy': 'shared_contiguous_run_scale',
-                              'motion_policy': 'representative fusion trajectory; original alternatives in motion parent',
-                              'boundary_policy': 'lane-wide retained evidence; storage edges never create endpoints',
-                              'timing_status': 'pending'}, validate=open_decode), False
-
-
-def _lane_payload(chunk):
-    data = chunk.get('payload')
-    if data is None or data.dtype != np.uint8 or data.ndim != 1:
-        raise CacheError('invalid decode payload encoding')
-    def reject(value):
-        raise ValueError(f'non-finite decode value: {value}')
-    # Decode the array buffer directly, without a second full bytes payload.
-    return json.loads(codecs.decode(data, 'utf-8'), parse_constant=reject)
+                              'lane_count': meta['lane_count'], 'event_status_counts': counts,
+                              'body_overlap_policy': ('shared_supported_template_footprints' if shapes is not None
+                                                      else 'unavailable_template_geometry')}, validate=open_decode), False
 
 
 def lanes(cache):
-    for chunk in cache.chunks():
-        data = _lane_payload(chunk)
-        del chunk
-        yield data
-        del data
-
-
-def _validate_lane(lane, data, config, grid):
-    """Keep all candidate indexes and validation state inside this lane's scope."""
-    counts = dict.fromkeys(('resolved', 'ambiguous', 'incomplete'), 0)
-    if data['format'] != 'ez2rc.decode-lane' or data['schema_version'] != 1 or data['lane'] != lane:
-        raise CacheError('invalid decoded lane')
-    runs = data.get('body_support_runs_px')
-    if (not isinstance(runs, list) or any(not isinstance(r, list) or len(r) != 2
-            or not all(type(v) in (int, float) and math.isfinite(v) for v in r)
-            or r[0] >= r[1] for r in runs)
-            or any(a[1] >= b[0] for a, b in zip(runs, runs[1:]))):
-        raise CacheError('invalid body support runs')
-    reward_scale = BodyRunScale(runs)
-    eps = {e['id']: e for e in data['endpoints']}
-    cs = {c['id']: c for c in data['candidates']}
-    sites = {s['id']: s for s in data['sites']}
-    if runs != sorted(c['body']['range_px'] for c in cs.values()
-                      if c['start'] is None and c['end'] is None):
-        raise CacheError('body support runs differ from retained body hypotheses')
-    if (len(eps) != len(data['endpoints']) or len(cs) != len(data['candidates'])
-            or len(sites) != len(data['sites'])):
-        raise CacheError('duplicate decode identities')
-    owners = {}
-    memberships = {sid: set() for sid in sites}
-    for e in eps.values():
-        if e['site_id'] not in memberships:
-            raise CacheError('dangling endpoint site')
-        memberships[e['site_id']].add(e['id'])
-        if 'shared_body_footprints_px' in data:
-            span = e['template_footprint_px']
-            if span is not None and (not isinstance(span, list) or len(span) != 2
-                    or not all(type(v) in (int, float) and math.isfinite(v) for v in span) or span[0] >= span[1]):
-                raise CacheError('invalid endpoint template footprint')
-    if ('shared_body_footprints_px' in data
-            and data['shared_body_footprints_px'] != shared_body_footprints(data['sites'], data['endpoints'], config)):
-        raise CacheError('invalid shared body footprints')
-    for s in sites.values():
-        if (not s['endpoint_ids'] or len(set(s['endpoint_ids'])) != len(s['endpoint_ids'])
-                or set(s['endpoint_ids']) != memberships[s['id']]
-                or not 0 <= s['anchor_range_px'][1] - s['anchor_range_px'][0] <= 2 * config.endpoint_radius_px):
-            raise CacheError('invalid endpoint site')
-    for e in eps.values():
-        if (e['kind'] not in KINDS or e['site_id'] not in sites
-                or e['id'] not in sites[e['site_id']]['endpoint_ids']
-                or e['observed_range_px'][0] > e['observed_range_px'][1]
-                or not 0 <= e['utility'] <= 1 or e['weight'] < 0
-                or not 0 <= e['foreground_supported_score'] <= 1
-                or e['utility'] != e['foreground_supported_score'] * min(1., e['weight']/config.support_weight)
-                or e['shared_motion_error_px'] < 0 or e['fusion_error_px'] < 0
-                or not e['observed_range_px'][0] <= e['observed_q_px'] <= e['observed_range_px'][1]
-                or not set(e['search_boundary_observation_ids']) <= set(e['observation_ids'])):
-            raise CacheError('invalid endpoint hypothesis')
-        for ref in e['observation_ids']:
-            if ref in owners and owners[ref] != e['site_id']:
-                raise CacheError('observation shared between endpoint sites')
-            owners[ref] = e['site_id']
-        support = e['coordinate_observations']
-        if (not isinstance(support, list) or len(support) not in (1, 2)
-                or len({p['observation_id'] for p in support}) != len(support)
-                or any(p['observation_id'] not in e['observation_ids']
-                       or type(p['frame_id']) is not int or p['frame_id'] not in e['motion_frame_ids']
-                       or not p['observation_id'].startswith(f"f{p['frame_id']}:l{lane}:")
-                       or p['weight'] != [1, len(support)]
-                       or type(p['q_px']) not in (int, float) or not math.isfinite(p['q_px']) for p in support)
-                or sum(p['q_px'] for p in support) / len(support) != e['observed_q_px']):
-            raise CacheError('invalid endpoint coordinate observations')
-    used, last = set(), -1
-    for c in sorted(cs.values(), key=lambda c: c['lo']):
-        if (not np.isfinite(c['cost']) or not 0 <= c['lo'] <= c['hi'] < data['token_count']
-                or c['type'] not in ('tap', 'longnote') or c['lane'] != lane):
-            raise CacheError('invalid interval candidate')
-        for name in ('start', 'end'):
-            if c[name] is not None and c[name] not in eps:
-                raise CacheError('dangling endpoint reference')
-            if c[f'{name}_px'] != (eps[c[name]]['q_px'] if c[name] is not None else None):
-                raise CacheError('interval coordinate disagrees with endpoint')
-        endpoint_sites = [eps[e]['site_id'] for e in (c['start'], c['end']) if e]
-        if (c['endpoint_site_ids'] != endpoint_sites or len(set(endpoint_sites)) != len(endpoint_sites)
-                or c['start'] and eps[c['start']]['kind'] != ('tap' if c['type'] == 'tap' else 'head')
-                or c['end'] and eps[c['end']]['kind'] != 'tail'):
-            raise CacheError('invalid endpoint resources or kinds')
-        if c['type'] == 'tap' and (c['end'] is not None or c['end_px'] is not None):
-            raise CacheError('tap with end')
-        if c['start_px'] is not None and c['end_px'] is not None and c['end_px'] <= c['start_px']:
-            raise CacheError('reversed longnote')
-        if (c['body'] is None) != (c['type'] == 'tap'):
-            raise CacheError('invalid interval body evidence')
-        if c['body'] is not None:
-            if ('endpoint_overlap_supported_px' in c['body']) != ('shared_body_footprints_px' in data):
-                raise CacheError('inconsistent body overlap policy')
-            _validate_body(c['body'], config, grid)
-            a, b = c['body']['range_px']
-            if c['body']['reward_scale_px'] != reward_scale.scale(a, b, c['body']['support_scale_px']):
-                raise CacheError('body reward scale differs from shared runs')
-            if 'shared_body_footprints_px' in data:
-                a, b = c['body']['range_px']
-                masked_length = sum(max(0., min(b, hi) - max(a, lo))
-                                    for lo, hi in data['shared_body_footprints_px'])
-                if c['body']['endpoint_overlap_supported_px'] > masked_length + 1e-8:
-                    raise CacheError('body overlap exceeds shared footprint coverage')
-        terms = interval_cost([eps[e] for e in (c['start'], c['end']) if e],
-                              c['missing_endpoints'], c['body'], config)
-        if c['cost_terms'] != terms or c['cost'] != math.fsum(terms.values()):
-            raise CacheError('invalid interval cost terms')
-        if c['selected']:
-            resources = set(c['endpoint_site_ids'])
-            if c['lo'] <= last or resources & used:
-                raise CacheError('conflicting selected intervals')
-            last = c['hi']; used |= resources
-    if ordered_dp(data['token_count'], data['candidates'], config.ambiguity_cost, verify=True) != data['best_cost']:
-        raise CacheError('invalid optimum cost')
-    emitted = []
-    for event in data['events']:
-        counts[event['status']] += 1
-        if (not set(event['candidate_ids']) <= cs.keys()
-                or not set(event['selected_candidate_ids']) <= set(event['candidate_ids'])
-                or any(not cs[c]['competitive'] for c in event['candidate_ids'])
-                or any(not cs[c]['selected'] for c in event['selected_candidate_ids'])):
-            raise CacheError('dangling interval reference')
-        emitted.extend(event['candidate_ids'])
-        if event['status'] == 'resolved' and (len(event['selected_candidate_ids']) != 1 or
-                any(cs[c]['missing_endpoints'] for c in event['selected_candidate_ids'])):
-            raise CacheError('resolved pixel event lacks endpoints')
-    if len(emitted) != len(set(emitted)) or set(emitted) != {c['id'] for c in cs.values() if c['competitive']}:
-        raise CacheError('competitive intervals hidden or duplicated')
-    if data['events'] != review_events(lane, data['candidates'], data['endpoints'], config, data['best_cost']):
-        raise CacheError('invalid pixel review diagnostics')
-    return counts, len(cs), len(eps)
-
-
-def _validate_body(body, config, grid):
-    """Check derived support separately from darkness and unavailable coverage."""
-    start, end = body['range_px']
-    length = end - start
-    bright, supported = body['bright_px'], body['supported_bright_px']
-    if 'endpoint_overlap_supported_px' in body:
-        overlap = body['endpoint_overlap_supported_px']
-        if not math.isfinite(overlap) or not 0 <= overlap <= supported:
-            raise CacheError('invalid endpoint body overlap')
-    dark, unavailable, scale = body['absent_px'], body['unavailable_px'], body['support_scale_px']
-    values = (start, end, bright, supported, dark, unavailable, scale,
-              body['support_fraction'], body['supported_fraction'], body['cost'], body['reward_scale_px'])
-    if (not all(math.isfinite(v) for v in values) or length < 0
-            or min(bright, supported, dark, unavailable) < 0 or supported > bright
-            or bright + dark + unavailable > length + 1e-8
-            or scale != max(length, grid, config.body_support_px)
-            or body['reward_scale_px'] < scale
-            or body['support_fraction'] != bright / scale
-            or body['supported_fraction'] != supported / scale
-            or body['cost'] != float(config.absence_cost_per_px * dark
-                                    + config.unavailable_cost_per_px * unavailable
-                                    - config.body_reward * body['supported_fraction'])):
-        raise CacheError('invalid body observation support')
+    return cache.chunks()
 
 
 def open_decode(path, expected_key=None):
-    try:
-        counts = dict.fromkeys(('resolved', 'ambiguous', 'incomplete'), 0)
-        candidate_count = endpoint_count = lane_count = 0
-
-        def check_chunk(manifest, lane, chunk):
-            nonlocal candidate_count, endpoint_count, lane_count
-            key, meta = manifest['key'], manifest['metadata']
-            if (key['stage'] != 'decode' or key['algorithm_version'] != VERSION
-                    or key['parents'] != [meta[f'{s}_cache_id'] for s in ('observation', 'motion', 'fusion')]):
-                raise CacheError('unsupported decode cache/lineage')
-            if meta.get('body_reward_policy') != 'shared_contiguous_run_scale':
-                raise CacheError('unsupported body reward policy')
-            if meta.get('endpoint_support_policy') != 'correlation_with_matched_patch_brightness_support':
-                raise CacheError('unsupported endpoint support policy')
-            grid = meta['grid_px']
-            if not math.isfinite(grid) or grid <= 0:
-                raise CacheError('invalid decode grid')
-            payload = _lane_payload(chunk)
-            policy = meta.get('body_overlap_policy')
-            if (policy not in ('shared_supported_template_footprints', 'unavailable_template_geometry')
-                    or ('shared_body_footprints_px' in payload) != (policy == 'shared_supported_template_footprints')):
-                raise CacheError('decode body overlap policy differs from its lane evidence')
-            if 'position_calibration' in meta:
-                declared = read_position_calibration(meta['position_calibration'])
-                if any(canonical(e['localization_error_px']) != canonical(declared.error_px) for e in payload['endpoints']):
-                    raise CacheError('decoded localization error differs from its declaration')
-            statuses, candidates, endpoints = _validate_lane(lane, payload, DecodeConfig(**key['parameters']), grid)
-            for status, count in statuses.items():
-                counts[status] += count
-            candidate_count += candidates; endpoint_count += endpoints; lane_count += 1
-
-        # Integrity, shape and lane semantics share one decompression. The
-        # callback's parsed lane and indexes die before the next payload read.
-        cache = Cache(path, expected_key, validate_chunk=check_chunk)
-        meta = cache.manifest['metadata']
-        if (lane_count != meta['lane_count'] or counts != meta['event_status_counts']
-                or candidate_count != meta['candidate_count'] or endpoint_count != meta['endpoint_count']):
-            raise CacheError('decode count mismatch')
-        return cache
-    except (KeyError, TypeError, ValueError, OSError, IndexError) as exc:
-        raise CacheError(f'invalid decode: {exc}') from exc
+    def check(manifest, index, data):
+        if data['lane'] != index:
+            raise CacheError('invalid decode lane')
+        endpoints = {e['id'] for e in data['endpoints']}
+        candidates = {c['id'] for c in data['candidates']}
+        if any(c[k] is not None and c[k] not in endpoints for c in data['candidates'] for k in ('start', 'end')):
+            raise CacheError('invalid decode endpoint')
+        if candidates != {cid for event in data['events'] for cid in event['candidate_ids']}:
+            raise CacheError('invalid decode candidates')
+    cache = Cache(path, expected_key, validate_chunk=check)
+    key, meta = cache.manifest['key'], cache.manifest['metadata']
+    if (key['stage'] != 'decode' or key['algorithm_version'] != VERSION
+            or key['parents'] != [meta.get('observation_cache_id'), meta.get('motion_cache_id')]
+            or meta.get('lane_count') != len(cache.manifest['chunks'])):
+        raise CacheError('unsupported decode cache or lineage')
+    return cache
 
 
 def output_events(cache, scope=None):
-    events = [event for rows in map(lambda lane: lane['events'], lanes(cache)) for event in rows]
+    events = [event for lane in lanes(cache) for event in lane['events']]
     if scope is None:
         return events
     bounds = {row['event_id']: row for row in scope['events']}

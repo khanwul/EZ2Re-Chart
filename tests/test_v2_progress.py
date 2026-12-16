@@ -8,7 +8,6 @@ from ez2rc.v2.progress import ProgressDisplay, WorkProgress, frame_progress
 from ez2rc.v2.config import load_song, load_profile, AlgorithmConfig
 from ez2rc.v2.observation import collect
 from ez2rc.v2.motion import estimate
-from ez2rc.v2.fusion import accumulate
 from ez2rc.v2.decode import infer, output_events
 from v2_fixtures import fixture
 
@@ -58,10 +57,9 @@ class ProgressTest(unittest.TestCase):
             for name, report in [('silent', None), ('visible', messages.append)]:
                 dest = root/name
                 motion, _ = estimate(obs, algo.motion, dest, progress=report)
-                fusion, _ = accumulate(obs, motion, algo.fusion, dest, progress=report)
-                decoded, _ = infer(obs, motion, fusion, algo.decode, dest, progress=report)
-                results.append((motion.id, fusion.id, decoded.id, output_events(decoded)))
+                decoded, _ = infer(obs, motion, algo.evidence, algo.decode, dest, progress=report)
+                results.append((motion.id, decoded.id, output_events(decoded)))
             self.assertEqual(results[0], results[1])
-            for stage in ('motion / frames', 'fusion / frames', 'decode / lanes'):
+            for stage in ('motion / frames', 'decode / lanes'):
                 self.assertTrue(any(stage in m and '100.0%' in m for m in messages))
             self.assertTrue(any('associating endpoints' in m for m in messages))

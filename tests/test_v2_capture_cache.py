@@ -19,7 +19,6 @@ from v2_fixtures import fixture
 
 class V2CaptureCacheTest(unittest.TestCase):
     def test_stage_validators_decompress_each_chunk_once(self):
-        from ez2rc.v2.fusion import open_fusion
         from ez2rc.v2.motion import open_motion
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -27,8 +26,7 @@ class V2CaptureCacheTest(unittest.TestCase):
             song, _ = fixture(root)
             code, run = execute(song, output_root=root / 'out')
             self.assertEqual(code, 2)
-            for stage, open_stage in (('observations', open_observations), ('motion', open_motion),
-                                      ('fusion', open_fusion)):
+            for stage, open_stage in (('observations', open_observations), ('motion', open_motion)):
                 with self.subTest(stage=stage), patch.object(
                         Cache, '_read_chunk', autospec=True, side_effect=Cache._read_chunk) as read:
                     cache = open_stage(run / 'artifacts' / stage)

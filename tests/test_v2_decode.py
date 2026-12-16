@@ -4,20 +4,17 @@ import json
 import math
 from pathlib import Path
 import tempfile
-from types import MappingProxyType
 import unittest
 from unittest.mock import patch
-import weakref
 
 import numpy as np
 
-from ez2rc.v2.config import AlgorithmConfig, DecodeConfig, FusionConfig, MotionConfig, ConfigError, load_algorithm
+from ez2rc.v2.config import AlgorithmConfig, DecodeConfig, EvidenceConfig, MotionConfig, ConfigError, load_algorithm
 from ez2rc.v2 import decode
 from ez2rc.v2.decode import infer, lanes, ordered_dp, open_decode, output_events
-from ez2rc.v2.fusion import accumulate
 from ez2rc.v2.motion import estimate
 from ez2rc.v2.runner import execute
-from ez2rc.v2.storage import Cache, CacheError, canonical, digest, file_hash, write_json
+from ez2rc.v2.storage import CacheError
 from v2_decode_fixtures import associate, scene, selected
 from v2_motion_fixtures import observations
 from v2_fixtures import fixture
@@ -37,101 +34,34 @@ class IntervalDPTest(unittest.TestCase):
                     continue
                 paths.append((sum(cs[i]['cost'] for i in chosen), chosen))
             best = ordered_dp(8, cs, .35)
-            self.assertEqual(ordered_dp(8, [MappingProxyType(c) for c in cs], .35, verify=True), best)
             self.assertAlmostEqual(best, min(p[0] for p in paths))
             for i, c in enumerate(cs):
                 self.assertAlmostEqual(c['path_cost'], min(cost for cost, p in paths if i in p))
                 if c['selected']:
                     self.assertAlmostEqual(c['exclusion_cost'], min(cost for cost, p in paths if i not in p))
 
-    def test_dp_verification_rejects_each_derived_field_without_mutation(self):
-        cs = [{'lo': 0, 'hi': 1, 'cost': -2.}, {'lo': 0, 'hi': 1, 'cost': -1.8},
-              {'lo': 2, 'hi': 3, 'cost': 1.}]
-        best = ordered_dp(4, cs, .35)
-        self.assertEqual(ordered_dp(4, [MappingProxyType(c) for c in cs], .35, verify=True), best)
-        for i in range(len(cs)):
-            for field in ('path_cost', 'excess_cost', 'selected', 'competitive', 'exclusion_cost'):
-                with self.subTest(candidate=i, field=field):
-                    corrupted = [dict(c) for c in cs]
-                    value = corrupted[i][field]
-                    corrupted[i][field] = not value if isinstance(value, bool) else 999.
-                    before = canonical(corrupted)
-                    with self.assertRaisesRegex(ValueError, 'path or alternative cost'):
-                        ordered_dp(4, [MappingProxyType(c) for c in corrupted], .35, verify=True)
-                    self.assertEqual(canonical(corrupted), before)
-
-    def test_decode_validation_reads_once_and_releases_each_lane(self):
-        class Lane(dict):
-            pass
-
+    def test_decode_reads_observations_once_and_never_solves_on_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); obs = observations(root, [0, 8, 16, 24])
+            root = Path(tmp)
+            obs = observations(root, [0, 8, 16, 24])
             m, _ = estimate(obs, MotionConfig(), root)
-            f, _ = accumulate(obs, m, FusionConfig(), root)
-            d, _ = infer(obs, m, f, DecodeConfig(), root)
-            refs, reads = [], []
-            original_read, original_payload = Cache._read_chunk, decode._lane_payload
-
-            def read(cache, chunk):
-                self.assertTrue(all(ref() is None for ref in refs))
-                arrays = original_read(cache, chunk)
-                refs.append(weakref.ref(arrays['payload']))
-                reads.append(chunk['file'])
-                return arrays
-
-            def payload(chunk):
-                data = Lane(original_payload(chunk))
-                refs.append(weakref.ref(data))
-                return data
-
-            with patch.object(Cache, '_read_chunk', read), patch.object(decode, '_lane_payload', payload):
-                checked = open_decode(d.path)
-            self.assertEqual(checked.manifest, d.manifest)
-            self.assertEqual(reads, [c['file'] for c in d.manifest['chunks']])
-            self.assertTrue(all(ref() is None for ref in refs))
-            # Single-pass validation still rejects changes on subsequent reads.
-            (d.path / 'chunk-000001.npz').write_bytes(b'changed after validation')
-            with self.assertRaises(CacheError):
-                list(lanes(checked))
-
-    def test_inference_and_export_release_previous_lane_objects(self):
-        class Lane(dict):
-            pass
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); obs = observations(root, [0, 8, 16, 24])
-            m, _ = estimate(obs, MotionConfig(), root)
-            f, _ = accumulate(obs, m, FusionConfig(), root)
-            refs = []
-            original_infer, original_payload = decode._infer_lane, decode._lane_payload
-
-            def watch(data):
-                result = Lane(data)
-                refs.append(weakref.ref(result))
-                # Export deliberately retains competitive candidates. Watch a
-                # discarded candidate too: a stale ID index can keep it alive
-                # even after the enclosing lane dictionary has been released.
-                for i, c in enumerate(result['candidates']):
-                    if not c['competitive']:
-                        candidate = Lane(c)
-                        result['candidates'][i] = candidate
-                        refs.append(weakref.ref(candidate))
-                        break
-                return result
-
-            def infer_lane(*args, **kwargs):
-                self.assertTrue(all(ref() is None for ref in refs))
-                return watch(original_infer(*args, **kwargs))
-
-            def payload(chunk):
-                self.assertTrue(all(ref() is None for ref in refs))
-                return watch(original_payload(chunk))
-
-            with patch.object(decode, '_infer_lane', infer_lane), patch.object(decode, '_lane_payload', payload):
-                d, _ = infer(obs, m, f, DecodeConfig(), root)
-                exported = output_events(d)
-            self.assertTrue(all(ref() is None for ref in refs))
-            self.assertEqual(exported, output_events(d))
+            args = obs, m, EvidenceConfig(), DecodeConfig(), root
+            with patch.object(decode, 'ordered_dp', wraps=ordered_dp) as solve, \
+                    patch.object(obs, 'chunks', wraps=obs.chunks) as scan:
+                cold, reused = infer(*args)
+                self.assertFalse(reused)
+                self.assertEqual(solve.call_count, 3)
+                self.assertEqual(scan.call_count, 1)
+                self.assertNotIn('edge', scan.call_args.kwargs['columns'])
+                warm, reused = infer(*args)
+                self.assertTrue(reused)
+                self.assertEqual(output_events(cold), output_events(warm))
+                self.assertEqual(solve.call_count, 3)
+                self.assertEqual(scan.call_count, 1)
+                for lane in lanes(warm):
+                    self.assertTrue(all(c['competitive'] for c in lane['candidates']))
+                    self.assertEqual({c['id'] for c in lane['candidates']},
+                                     {cid for event in lane['events'] for cid in event['candidate_ids']})
 
     def test_near_taps_and_short_longnote_keep_their_types(self):
         data = scene([(20, 0), (26, 0), (40, 1), (46, 2)], [(40, 46)])
@@ -339,8 +269,7 @@ class IntervalDPTest(unittest.TestCase):
                     body = next(c for c in data['candidates'] if c['start'] is None and c['end'] is None)
                     self.assertAlmostEqual(body['body']['support_fraction'], 22 / 24)
                     self.assertAlmostEqual(body['body']['supported_bright_px'], 22 * weight)
-                    self.assertAlmostEqual(body['cost'] - body['cost_terms']['body_support_shortfall'], -.35)
-                    self.assertGreater(body['cost_terms']['body_support_shortfall'], 0)
+                    self.assertAlmostEqual(body['cost_terms']['body_support'], -3 * 22 * weight / 24)
                     self.assertEqual(body['body']['absent_px'], 0)
                     self.assertEqual(body['body']['unavailable_px'], 0)
                     # Scarce support is still ambiguous, not a fabricated
@@ -388,21 +317,20 @@ class IntervalDPTest(unittest.TestCase):
             for scroll, duplicate in (([0, 8, 16], False), ([0, 8, 8, 8, 16], True)):
                 obs = observations(root, scroll, duplicate_seeds=duplicate)
                 m, _ = estimate(obs, MotionConfig(), root)
-                f, _ = accumulate(obs, m, FusionConfig(repeat_group_cap=.2), root)
-                _, _, _, cells = decode._lane_input(obs, f, 2)
+                cells = list(decode.lane_inputs(obs, decode.timeline(m), EvidenceConfig(repeat_group_cap=.2)))[2][2]
                 body = decode.BodyEvidence(cells, 1., DecodeConfig())
                 bodies.append(body.summary(100, 140))
-            for field in ('bright_px', 'supported_bright_px', 'supported_fraction', 'cost'):
+            for field in ('bright_px', 'supported_bright_px', 'supported_fraction'):
                 self.assertAlmostEqual(bodies[0][field], bodies[1][field])
             self.assertLess(bodies[0]['supported_fraction'], bodies[0]['support_fraction'])
 
     def test_fractional_body_support_integrates_weights_and_sparse_coverage(self):
-        cells = {'index': np.array([[0, 0], [0, 1], [0, 3]]),
-                 'weight_sum': np.zeros((3, 4)), 'score_sum': np.zeros((3, 4)),
-                 'visibility_weight': np.zeros((3, 4, 5))}
-        cells['weight_sum'][:, 3] = [.25, 2., .5]
-        cells['score_sum'][:, 3] = [.15, 1.2, 0.]
-        cells['visibility_weight'][:, 3, 1] = cells['weight_sum'][:, 3]
+        cells = {'index': np.array([0, 1, 3]),
+                 'weight_sum': np.zeros(3), 'score_sum': np.zeros(3),
+                 'usable_weight': np.zeros(3)}
+        cells['weight_sum'][:] = [.25, 2., .5]
+        cells['score_sum'][:] = [.15, 1.2, 0.]
+        cells['usable_weight'][:] = cells['weight_sum'][:]
         for weight, supported in ((1., 2.8125), (2., 2.65625)):
             config = DecodeConfig(support_weight=weight)
             body = decode.BodyEvidence(cells, 2.5, config).summary(1.25, 8.75)
@@ -413,35 +341,8 @@ class IntervalDPTest(unittest.TestCase):
             self.assertEqual(body['absent_px'], 1.25)
             self.assertEqual(body['unavailable_px'], 2.5)
             self.assertEqual(body['supported_fraction'], supported / 24)
-            decode._validate_body(body, config, 2.5)
         wide = decode.BodyEvidence(cells, 30., DecodeConfig()).summary(1., 2.)
         self.assertEqual(wide['support_scale_px'], 30.)
-        decode._validate_body(wide, DecodeConfig(), 30.)
-
-    def test_rechecksummed_body_support_corruption_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); obs = observations(root, [0, 8, 16, 24])
-            m, _ = estimate(obs, MotionConfig(), root)
-            f, _ = accumulate(obs, m, FusionConfig(), root)
-            d, _ = infer(obs, m, f, DecodeConfig(), root)
-            for field in ('supported_bright_px', 'supported_fraction', 'support_fraction',
-                          'support_scale_px', 'cost'):
-                with self.subTest(field=field):
-                    data = next(lanes(d))
-                    body = next(c['body'] for c in data['candidates'] if c['body'] and c['body']['bright_px'] > 0)
-                    body[field] += .125
-                    chunk = d.path / 'chunk-000000.npz'
-                    np.savez_compressed(chunk, payload=np.frombuffer(canonical(data), dtype=np.uint8))
-                    manifest = d.manifest
-                    manifest['chunks'][0]['sha256'] = file_hash(chunk)
-                    with np.load(chunk) as arrays:
-                        manifest['chunks'][0]['arrays']['payload']['shape'] = list(arrays['payload'].shape)
-                    manifest['manifest_sha256'] = digest({k:v for k,v in manifest.items() if k != 'manifest_sha256'})
-                    write_json(d.path / 'manifest.json', manifest)
-                    with self.assertRaisesRegex(CacheError, 'body observation support'):
-                        open_decode(d.path)
-                    d, hit = infer(obs, m, f, DecodeConfig(), root)
-                    self.assertFalse(hit)
 
     def test_review_causes_distinguish_hypotheses_and_timing(self):
         data = scene([(20, [.99, .99, .1]), (80, 2)], [(20, 80)], ambiguous_motion=True)
@@ -546,12 +447,12 @@ class IntervalDPTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             outcomes = []
-            for chunk, tile, scroll in ((3, 32, list(range(0, 425, 8))),
-                                       (7, 64, list(range(0, 425, 8))),
-                                       (7, 64, [0, 8, 8, 8, *range(24, 425, 8)])):
+            for chunk, scroll in ((3, list(range(0, 425, 8))),
+                                       (7, list(range(0, 425, 8))),
+                                       (7, [0, 8, 8, 8, *range(24, 425, 8)])):
                 obs = observations(root, scroll, chunk_frames=chunk, duplicate_seeds=True)
                 m, _ = estimate(obs, MotionConfig(), root)
-                f, _ = accumulate(obs, m, FusionConfig(tile_bins=tile), root)
+                f = EvidenceConfig()
                 d, _ = infer(obs, m, f, DecodeConfig(), root)
                 data = list(lanes(d))[2]
                 outcomes.append(selected(data))
@@ -567,50 +468,23 @@ class IntervalDPTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); obs = observations(root, list(range(0, 425, 16)))
             m, _ = estimate(obs, MotionConfig(), root)
-            f, _ = accumulate(obs, m, FusionConfig(), root)
+            f = EvidenceConfig()
             d, hit = infer(obs, m, f, DecodeConfig(), root / 'a'); self.assertFalse(hit)
             reused, hit = infer(obs, m, f, DecodeConfig(), root / 'a'); self.assertTrue(hit)
             fresh, hit = infer(obs, m, f, DecodeConfig(), root / 'b'); self.assertFalse(hit)
             self.assertEqual(d.manifest, reused.manifest); self.assertEqual(d.manifest, fresh.manifest)
             self.assertEqual(output_events(d), output_events(fresh))
-            (d.path / 'chunk-000000.npz').write_bytes(b'broken')
+            (d.path / 'chunk-000000.json.gz').write_bytes(b'broken')
             with self.assertRaises(CacheError): open_decode(d.path)
             _, hit = infer(obs, m, f, DecodeConfig(), root / 'a'); self.assertFalse(hit)
             other = observations(root, [0, 8])
             with self.assertRaisesRegex(ValueError, 'lineage'): infer(other, m, f, DecodeConfig(), root)
 
-    def test_rechecksummed_invalid_selection_is_rejected_and_regenerated(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); obs = observations(root, [0, 8, 16, 24])
-            m, _ = estimate(obs, MotionConfig(), root)
-            f, _ = accumulate(obs, m, FusionConfig(), root)
-            d, _ = infer(obs, m, f, DecodeConfig(), root)
-            for field, message in (('path', 'alternative cost'), ('terms', 'cost terms'),
-                                   ('review', 'review diagnostics')):
-                with self.subTest(field=field):
-                    data = next(lanes(d))
-                    selected_edge = next(c for c in data['candidates'] if c['selected'])
-                    if field == 'path': selected_edge['path_cost'] += 20
-                    elif field == 'terms': selected_edge['cost_terms']['note'] += 20
-                    else: data['events'][0]['review_causes'] = ['invented cause']
-                    chunk = d.path / 'chunk-000000.npz'
-                    np.savez_compressed(chunk, payload=np.frombuffer(canonical(data), dtype=np.uint8))
-                    manifest = d.manifest
-                    manifest['chunks'][0]['sha256'] = file_hash(chunk)
-                    with np.load(chunk) as a:
-                        manifest['chunks'][0]['arrays']['payload']['shape'] = list(a['payload'].shape)
-                    manifest['manifest_sha256'] = digest({k:v for k,v in manifest.items() if k != 'manifest_sha256'})
-                    write_json(d.path / 'manifest.json', manifest)
-                    with self.assertRaisesRegex(CacheError, message): open_decode(d.path)
-                    d, hit = infer(obs, m, f, DecodeConfig(), root)
-                    self.assertFalse(hit)
-                    self.assertTrue(list(lanes(d)))
-
     def test_endpoint_support_respects_fusion_group_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); obs = observations(root, [0, 8, 8, 8, 16], duplicate_seeds=True)
             m, _ = estimate(obs, MotionConfig(), root)
-            f, _ = accumulate(obs, m, FusionConfig(repeat_group_cap=.1), root)
+            f = EvidenceConfig(repeat_group_cap=.1)
             d, _ = infer(obs, m, f, DecodeConfig(), root)
             for lane in lanes(d):
                 for ep in lane['endpoints']:
@@ -629,7 +503,7 @@ class IntervalDPTest(unittest.TestCase):
                 code, second = execute(path, output_root=root / 'out', observation_cache=run / 'artifacts/observations')
             self.assertEqual(code, 2)
             stages = json.loads((second / 'run.json').read_text())['stages']
-            self.assertTrue(stages['motion']['reused']); self.assertTrue(stages['fusion']['reused'])
+            self.assertTrue(stages['motion']['reused'])
             self.assertFalse(stages['decode']['reused'])
             path.write_text(path.read_text().replace('191.910', '200').replace('Synthetic', 'Renamed'))
             code, third = execute(path, output_root=root / 'out', observation_cache=run / 'artifacts/observations')

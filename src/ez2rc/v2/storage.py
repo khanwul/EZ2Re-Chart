@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+import gzip
 import hashlib
 import errno
 import json
@@ -90,7 +91,8 @@ class Cache:
             if not isinstance(chunks, list) or not chunks:
                 raise CacheError("cache has no chunks")
             for i, chunk in enumerate(chunks):
-                if chunk["file"] != f"chunk-{i:06d}.npz":
+                suffix = "json.gz" if key['stage'] == 'decode' and 'arrays' not in chunk else "npz"
+                if chunk["file"] != f"chunk-{i:06d}.{suffix}":
                     raise CacheError("invalid chunk path/order")
                 source = self.path / chunk["file"]
                 if source.is_symlink() or file_hash(source) != chunk["sha256"]:
@@ -104,7 +106,12 @@ class Cache:
     def id(self) -> str:
         return self.manifest["cache_id"]
 
-    def _read_chunk(self, chunk: dict, columns=None) -> dict[str, np.ndarray]:
+    def _read_chunk(self, chunk: dict, columns=None) -> dict:
+        if chunk['file'].endswith('.json.gz'):
+            if columns is not None:
+                raise CacheError('column selection requires array chunks')
+            with gzip.open(self.path / chunk['file'], 'rt', encoding='utf-8') as stream:
+                return json.load(stream, parse_constant=reject_constant)
         with np.load(self.path / chunk["file"], allow_pickle=False) as archive:
             if set(archive.files) != set(chunk["arrays"]):
                 raise CacheError("cache array names mismatch")
@@ -151,6 +158,14 @@ class CacheWriter(AbstractContextManager):
         self.chunks.append({"file": name, "sha256": file_hash(path),
                             "arrays": {n: {"shape": list(a.shape), "dtype": a.dtype.str}
                                        for n, a in arrays.items()}})
+
+    def append_lane(self, lane):
+        if self.published or self.key['stage'] != 'decode':
+            raise ValueError('invalid lane cache append')
+        name = f"chunk-{len(self.chunks):06d}.json.gz"
+        path = self.temp / name
+        path.write_bytes(gzip.compress(canonical(lane), compresslevel=1, mtime=0))
+        self.chunks.append({'file': name, 'sha256': file_hash(path)})
 
     def commit(self, metadata: dict, *, validate=None) -> Cache:
         def checked(path):

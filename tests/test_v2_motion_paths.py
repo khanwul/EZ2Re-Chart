@@ -6,9 +6,8 @@ import unittest
 import numpy as np
 
 from ez2rc.v2.config import MotionConfig
-from ez2rc.v2.motion import (STATUS, _consistent_paths, _step_interval, estimate,
-                             open_motion, timeline)
-from ez2rc.v2.storage import CacheError, CacheWriter, digest, file_hash, stage_key, write_json
+from ez2rc.v2.motion import STATUS, _consistent_paths, _step_interval, estimate, timeline
+from ez2rc.v2.storage import CacheWriter, stage_key
 from v2_motion_fixtures import observations
 
 
@@ -55,8 +54,16 @@ class MotionPathTest(unittest.TestCase):
 
     def run_periodic(self, scroll, **kwargs):
         cache = periodic(self.root, scroll, **kwargs)
-        result, _ = estimate(cache, self.config, self.root)
-        checks = np.concatenate([c['path_checks'] for c in result.chunks()])
+        from unittest.mock import patch
+        seen = []
+        def inspect(models, path, frame, config, counts):
+            kept = _consistent_paths(models, path, frame, config, counts)
+            seen.extend((frame, m['ref']['id']) for m in models
+                        if m['ref']['id'] < frame-1 and m['ref']['path'][0] == path[0])
+            return kept
+        with patch('ez2rc.v2.motion._consistent_paths', inspect):
+            result, _ = estimate(cache, self.config, self.root)
+        checks = np.asarray(seen).reshape(-1, 2)
         return result, timeline(result), checks
 
     def test_long_anchor_alias_is_rejected_by_complete_adjacent_path(self):
@@ -65,10 +72,6 @@ class MotionPathTest(unittest.TestCase):
         np.testing.assert_allclose(clock['scroll_px'], truth)
         self.assertTrue((clock['status'][1:] == STATUS['observed']).all())
         self.assertGreater(result.manifest['metadata']['path_rejected_models'], 0)
-        self.assertTrue(np.any(checks[:, 7] == 0))
-        alternatives = np.concatenate([c['alternatives'] for c in result.chunks()])
-        for frame, _, scroll, _, _ in alternatives:
-            self.assertAlmostEqual(scroll, truth[int(frame)])
 
     def test_acceleration_uses_observed_displacements(self):
         truth = [0, 3, 11, 23, 29, 44, 52]
@@ -109,20 +112,6 @@ class MotionPathTest(unittest.TestCase):
         for key in results[0]:
             np.testing.assert_array_equal(results[0][key], results[1][key], err_msg=key)
 
-    def test_invalid_path_decision_is_rejected_even_with_updated_checksums(self):
-        result, _, checks = self.run_periodic([0, 6, 12, 18, 24])
-        self.assertGreater(len(checks), 0)
-        chunk = result.path / 'chunk-000000.npz'
-        data = next(result.chunks())
-        data['path_checks'][0, 7] = 1 - data['path_checks'][0, 7]
-        np.savez_compressed(chunk, **data)
-        manifest = result.manifest
-        manifest['chunks'][0]['sha256'] = file_hash(chunk)
-        manifest['manifest_sha256'] = digest({k: v for k, v in manifest.items() if k != 'manifest_sha256'})
-        write_json(result.path / 'manifest.json', manifest)
-        with self.assertRaisesRegex(CacheError, 'path checks'):
-            open_motion(result.path)
-
     def test_nonperiodic_acceleration_and_large_unobserved_gap(self):
         for truth, times in (([0, 8, 19, 25, 42, 60, 69], None),
                              ([0, 8, 16, 256, 264], [0, 16, 32, 512, 528])):
@@ -144,10 +133,10 @@ class MotionPathTest(unittest.TestCase):
     def test_direct_and_path_intervals_may_touch(self):
         ref = {'id': 0, 'path': (0, 0., 0.)}
         models = [{'ref': ref, 'delta': d, 'scroll': d, 'quality': 1., 'lanes': 2} for d in (14., 15.)]
-        checks = []
+        checks = [0, 0]
         kept = _consistent_paths(models, (0, 8., 12.), 2, self.config, checks)
         self.assertEqual([m['delta'] for m in kept], [14.])
-        self.assertEqual([r[7] for r in checks], [1, 0])
+        self.assertEqual(checks, [2, 1])
         self.assertEqual(len(models), 2)
 
 

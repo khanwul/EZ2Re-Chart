@@ -1,11 +1,7 @@
 """Retain the actual order-statistic observations used by endpoint medians."""
-from copy import deepcopy
 import unittest
 
-from ez2rc.v2.config import DecodeConfig
-from ez2rc.v2.decode import _validate_lane
-from ez2rc.v2.storage import CacheError
-from v2_decode_fixtures import associate, scene
+from v2_decode_fixtures import associate
 
 
 class CoordinateObservationsTest(unittest.TestCase):
@@ -25,16 +21,3 @@ class CoordinateObservationsTest(unittest.TestCase):
         tap = next(e for e in endpoints if e['kind'] == 'tap')
         self.assertEqual(tap['q_px'], 101)
         self.assertEqual([p['frame_id'] for p in tap['coordinate_observations']], [0,2])
-
-    def test_corrupt_coordinate_identity_weight_or_value_is_rejected(self):
-        data = scene([(80, 0)])
-        _validate_lane(0, data, DecodeConfig(), 1.)
-        for field,value in [('observation_id','not-observed'), ('weight',[1,2]), ('frame_id',900), ('q_px',81)]:
-            bad = deepcopy(data)
-            bad['endpoints'][0]['coordinate_observations'][0][field] = value
-            with self.subTest(field=field), self.assertRaises(CacheError):
-                _validate_lane(0, bad, DecodeConfig(), 1.)
-
-
-if __name__ == '__main__':
-    unittest.main()
