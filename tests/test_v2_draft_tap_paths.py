@@ -2,7 +2,8 @@ from collections import defaultdict
 from fractions import Fraction as F
 import unittest
 
-from ez2rc.v2.draft_tap_paths import chain_position
+from ez2rc.v2.difference_constraints import DifferenceGraph
+from ez2rc.v2.draft_tap_paths import _unique_start, chain_position
 
 
 def sweep(start, offset):
@@ -57,6 +58,54 @@ class TapPathTests(unittest.TestCase):
         self.assertEqual(beat, F(1, 16))
         self.assertTrue(proof['grid_check'])
         self.assertIsNone(self.fit(tracks, lines(16, 22), error=F(2), scale=options['scale']))
+
+    def test_converging_routes_do_not_hide_a_conflict_by_name(self):
+        first, second = sweep(8, 35), sweep(8, 60)
+        tracks = {'tap': sweep(0, 10), 'left': first, 'right': second, 'shared': sweep(16, 85)}
+        markers = lines(24, 110)
+        for swap in (False, True):
+            with self.subTest(swap=swap):
+                conflicting = {f: y+int(f >= 16) * 4 for f, y in second.items()}
+                a, b = (conflicting, first) if swap else (first, conflicting)
+                self.assertIsNone(self.fit(dict(tracks, left=a, right=b), markers))
+
+    def test_chains_of_diamonds_cover_every_link_without_expanding_all_routes(self):
+        tracks = {'tap': sweep(0, 10)}
+        expected = set()
+        for j in range(6):
+            start = j*16
+            prior = 'tap' if j == 0 else f'join{j-1}'
+            name = f'join{j}'
+            for arm, offset in [('a', 35), ('b', 60)]:
+                key = f'{arm}{j}'
+                tracks[key] = sweep(start+8, offset)
+                expected.update([(prior, key), (key, name)])
+            tracks[name] = sweep(start+16, 85)
+        beat, proof = self.fit(tracks, lines(104, 110))
+        self.assertEqual(beat, F(1, 4))
+        paths = proof['paths']
+        self.assertLessEqual(len(paths), 1 + 6)
+        self.assertEqual({(a, b) for p in paths for a, b in zip(p['tap_ids'], p['tap_ids'][1:])}, expected)
+        self.assertEqual(proof['shared_frames'], list(range(8, 112)))
+        self.assertEqual((beat, proof), self.fit(dict(reversed(tracks.items())), lines(104, 110)))
+
+    def test_forced_ticks_propagate_without_choosing_an_ambiguous_neighbor(self):
+        # At one pixel per tick, the target can be at 3 or 4. Only 3
+        # admits a grid point for c. It forces a to 15, then b to 27.
+        def solve(high, last):
+            graph = DifferenceGraph()
+            for u, v, lo, hi in [('line', 'tap', 30, 40), ('tap', 'a', 117, 123),
+                                 ('a', 'b', 119, high), ('line', 'c', 388, last),
+                                 ('tap', 'c', 354, 364)]:
+                graph.bound(u, v, F(lo, 10), F(hi, 10), 'edge interval')
+            return _unique_start(graph, {'line': F(0)}, 'tap', ['tap', 'a', 'b', 'c'], (F(192), F(192)))
+
+        beat, _, pinned = solve(129, 399)
+        self.assertEqual(beat, F(3, 192))
+        self.assertEqual({k: v*192 for k, v in pinned.items()}, {'tap': 3, 'a': 15, 'b': 27, 'c': 39})
+        self.assertIsNone(solve(130, 399))  # b may be 27 or 28
+        self.assertIsNone(solve(129, 400))  # both target positions work
+        self.assertIsNone(solve(119, 399))   # b cannot occupy a tick
 
     def test_opposite_routes_must_share_a_coordinate_system(self):
         tracks = {'left': sweep(0, 45), 'tap': sweep(8, 10), 'right': sweep(16, 75)}

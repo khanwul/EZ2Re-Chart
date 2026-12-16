@@ -17,7 +17,7 @@ from .relative_beats import project_relative_beats
 from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .window import HOLD_REASON
 
-VERSION = 'screen-coordinate-draft-20'
+VERSION = 'screen-coordinate-draft-21'
 
 
 def apply_start_grid(note):

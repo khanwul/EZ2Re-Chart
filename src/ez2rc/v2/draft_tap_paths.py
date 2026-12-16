@@ -1,5 +1,5 @@
 """Check moving tap edges against numbered lines through overlapping tracks."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from fractions import Fraction
 from itertools import groupby
 
@@ -10,10 +10,24 @@ from .rhythm import DRAFT_GRID, grid_candidate_ticks
 from .spatial_constraints import ConstantSpacingMap
 
 
+def _cover_links(routes, alternatives):
+    """Keep every shortest link, with at most one extra path per merge edge."""
+    pending = deque(routes)
+    while pending:
+        path, marker, frames = pending.popleft()
+        yield path, marker, frames
+        for index, key in enumerate(path):
+            # Each prefix was reached at the same depth. One continuation
+            # suffices to include all its measurements in the joint graph.
+            for prefix in alternatives.pop(key, ()):
+                pending.append((prefix + path[index:], marker, frames))
+
+
 def _routes(target, tracks, visible, markers, earlier):
     """Find the shortest paths extending the observed sweep in one direction."""
     frontier = {target: [target]}
     reached = {target}
+    alternatives = defaultdict(list)
     while frontier:
         routes, following = [], {}
         for key, path in frontier.items():
@@ -32,10 +46,13 @@ def _routes(target, tracks, visible, markers, earlier):
             a, b = (min(rows), min(rows)+7) if earlier else (max(rows)-7, max(rows))
             for other in sorted((visible[a] & visible[b]) - reached):
                 if (earlier and min(tracks[other]) < a) or (not earlier and max(tracks[other]) > b):
-                    following[other] = path + [other]
-                    reached.add(other)
+                    if other in following:
+                        alternatives[other].append(path)
+                    else:
+                        following[other] = path + [other]
         if routes:
-            return routes
+            return list(_cover_links(routes, alternatives))
+        reached.update(following)
         frontier = following
     return []
 
@@ -55,21 +72,27 @@ def _unique_start(graph, anchors, target, nodes, scale):
     if len(choices) == 1:
         beat, = choices
         return beat, model.scales_for_beat(target, beat), {target: beat}
-    # Test each possible start against the grid from scratch. An alternative
-    # can be ruled out only if some co-visible tap cannot occupy ANY tick.
-    # Require a joint witness for the survivor, including one common scale.
+    # Recompute all neighbor domains for each possible target beat.
+    # A uniquely forced tick can narrow further domains at the same scale.
     fits = []
     for beat in choices:
-        trial = ConstantSpacingMap(graph, anchors | {target: beat}, nodes, scale_bounds=scale)
-        domains = {key: _positions(trial, key) for key in nodes}
-        if not all(domains.values()):
-            continue
-        if any(len(v) != 1 for v in domains.values()):
-            return None
-        labels = {key: values[0] for key, values in domains.items()}
-        joint = ConstantSpacingMap(graph, anchors | labels, (), scale_bounds=scale)
-        if joint.status == 'conditional':
-            fits.append((beat, joint.scale, labels))
+        labels = {target: beat}
+        while True:
+            remaining = [key for key in nodes if key not in labels]
+            trial = ConstantSpacingMap(graph, anchors | labels, remaining, scale_bounds=scale)
+            if trial.status != 'conditional':
+                break
+            if not remaining:
+                fits.append((beat, trial.scale, labels))
+                break
+            domains = {key: _positions(trial, key) for key in remaining}
+            if not all(domains.values()):
+                break
+            forced = {key: v[0] for key, v in domains.items() if len(v) == 1}
+            if not forced:
+                # This target has not been ruled out. Do not guess a branch.
+                return None
+            labels.update(forced)
     return fits[0] if len(fits) == 1 else None
 
 
