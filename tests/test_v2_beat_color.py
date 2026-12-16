@@ -27,6 +27,7 @@ class BeatColorTest(unittest.TestCase):
             key = dict(obs.manifest['key'], algorithm_version=GREEN_ONLY_VERSION)
             with CacheWriter(root/'cache', key) as writer:
                 for chunk in obs.chunks():
+                    del chunk['lane_sides']
                     np.testing.assert_array_equal(chunk.pop('beat_bgr')[:, 1], chunk['beat_brightness'])
                     writer.append(**chunk)
                 old = writer.commit(obs.manifest['metadata'], validate=open_observations)

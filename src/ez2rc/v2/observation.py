@@ -14,7 +14,8 @@ from .capture import VideoReader, VERSION as CAPTURE_VERSION, decoder_parameters
 from .config import AlgorithmConfig, Profile, SongConfig, read_position_calibration
 from .storage import Cache, CacheError, CacheWriter, canonical, digest, file_hash, stage_key
 
-VERSION = "visual-observations-4"
+VERSION = "visual-observations-5"
+COLOR_VERSION = "visual-observations-4"
 GREEN_ONLY_VERSION = "visual-observations-3"
 KINDS = ("tap", "head", "tail")
 
@@ -121,12 +122,15 @@ def candidate_seeds(projection, edge, height, algo):
 
 def observe_frame(frame, profile, algo, offset):
     projections, edges, indices, scores, positions, flags, barlines = [], [], [], [], [], [], []
+    sides = []
     signature = hashlib.sha256()
     dx, dy = offset
     for lane_id, lane in enumerate(profile.lanes):
         image = crop(frame.bgr, lane.roi, offset)
         signature.update(image.tobytes())
-        gray = channel(image, lane.channel).astype(np.float32)
+        pixels = channel(image, lane.channel)
+        sides.append(pixels[:, [0, -1]])
+        gray = pixels.astype(np.float32)
         projection = gray.mean(axis=1)
         edge = np.r_[np.zeros(1, np.float32), np.abs(np.diff(gray, axis=0)).mean(axis=1)]
         # A top-censored brightness run can match an endpoint template well
@@ -179,6 +183,7 @@ def observe_frame(frame, profile, algo, offset):
     beat = crop(frame.bgr, profile.beat_roi, offset).mean(axis=(0, 1))
     return {
         "projection": projections.astype(np.float16),
+        "lane_sides": np.stack(sides),
         "edge": np.asarray(edges, dtype=np.float16),
         "candidate_index": np.asarray(indices, dtype=np.int64).reshape(-1, 3),
         "scores": np.asarray(scores, dtype=np.float32).reshape(-1, 4),
@@ -266,7 +271,7 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
             capture_writer.append(**timeline)
             arrays = {k: np.concatenate([o[k] for _, o, _ in buffer]) for k in (
                 "candidate_index", "scores", "positions", "flags", "barlines")}
-            arrays.update({k: np.stack([o[k] for _, o, _ in buffer]) for k in ("projection", "edge", "beat_bgr")})
+            arrays.update({k: np.stack([o[k] for _, o, _ in buffer]) for k in ("projection", "edge", "beat_bgr", "lane_sides")})
             arrays.update(timeline)
             arrays["beat_brightness"] = np.array([o["beat_brightness"] for _, o, _ in buffer], np.float32)
             arrays["repeat_candidate_group"] = np.array([g for _, _, g in buffer], np.int64)
@@ -367,7 +372,7 @@ def template_shapes(parameters):
 
 def _validate_observation_metadata(key, metadata):
     from .window import validate_window
-    if key["stage"] != "observation" or key["algorithm_version"] not in (VERSION, GREEN_ONLY_VERSION):
+    if key["stage"] != "observation" or key["algorithm_version"] not in (VERSION, COLOR_VERSION, GREEN_ONLY_VERSION):
         raise CacheError("unsupported observation algorithm version")
     window = key['parameters'].get('analysis_window')
     if window != metadata.get('analysis_window'):
@@ -444,6 +449,12 @@ def _open_observations(path: Path) -> Cache:
                     or not np.all((0 <= color) & (color <= 255))
                     or not np.array_equal(color[:, 1], chunk["beat_brightness"])):
                 raise CacheError("invalid beat color measurements")
+        if manifest["key"]["algorithm_version"] == VERSION:
+            sides = chunk.get("lane_sides")
+            if sides is None or sides.shape != (n, lane_count, height, 2) or sides.dtype != np.uint8:
+                raise CacheError("invalid lane side measurements")
+        elif "lane_sides" in chunk:
+            raise CacheError("unexpected lane sides in legacy observations")
         previous_id, previous_ms = int(ids[-1]), float(timestamps[-1])
         count += n
         candidates_count += m
