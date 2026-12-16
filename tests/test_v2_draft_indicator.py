@@ -94,23 +94,25 @@ class IndicatorTest(unittest.TestCase):
 
 
 class PlacementTest(unittest.TestCase):
-    def run_case(self, *, choice=True, bad=None):
+    def run_case(self, *, choice=True, bad=None, height=9):
         bars, colors, times, tracks = scene()
         frames = np.array(list(times))
         fields = np.zeros((len(times), 2, 550), np.uint8)
         requests, notes, alternatives, positions = {}, [], {}, []
+        cap = [140, 170, 201, 203, 202, 203, 220, 188, 134][:height]
         for lane, (key, track) in enumerate(tracks.items()):
             b = F(34) + F(lane, 4)
             alternatives[key] = [ratio(b), ratio(b+F(1, 32))]
             start = None if choice else ratio(b)
-            point = dict(offset_px=[8, 1], beat_range=None, reasons=['no_observed_path_to_numbered_barline'])
+            point = dict(offset_px=[height-1, 1], beat_range=None, reasons=['no_observed_path_to_numbered_barline'])
             notes.append(dict(id=key, lane=lane, type='tap', status='unresolved', start_beat=start,
                               issues=['start_unavailable'] if choice else ['pixel_ambiguous'],
                               evidence=dict(start=point, pixel_status='resolved' if choice else 'ambiguous')))
             for f, y in track.items():
-                fields[f-frames[0], lane, y-8:y+1] = [140, 170, 201, 203, 202, 203, 220, 188, 134]
-                requests[f, lane, y-8] = key
-                positions.append([(0, y-8)]*3)
+                top = y-height+1
+                fields[f-frames[0], lane, top:y+1] = cap
+                requests[f, lane, top] = key
+                positions.append([(0, top)]*3)
         if bad == 'prior':
             notes[0]['start_beat'] = [35, 1]
         if bad == 'mixed':
@@ -148,9 +150,17 @@ class PlacementTest(unittest.TestCase):
         obs = SimpleNamespace(manifest=manifest, chunks=lambda: iter([chunk]))
         motion = dict(min_similarity=.8, displacement_slack_px=1, max_speed_px_per_ms=2)
         still_open = confirm_color_taps(notes, alternatives if choice else None, {} if choice else requests,
-                                        requests if choice else {}, obs, [{'tap': (9, 12)}]*2, bars,
+                                        requests if choice else {}, obs, [{'tap': (height, 12)}]*2, bars,
                                         [[519, 1], [521, 1]], 1, motion)
         return notes, still_open
+
+    def test_shallow_templates_keep_both_choices_without_an_isolated_cap(self):
+        for height in (1, 2, 3, 5):
+            with self.subTest(height=height):
+                notes, choices = self.run_case(height=height)
+                self.assertEqual(set(choices), {'a', 'b'})
+                self.assertTrue(all(n['start_beat'] is None and n['issues'] for n in notes))
+                self.assertFalse(any('tap_phase' in n['evidence'] for n in notes))
 
     def test_atomic_choice_records_discarded_translation(self):
         notes, remaining = self.run_case()

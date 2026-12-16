@@ -95,7 +95,7 @@ def read_sweeps(wanted, targets, neighbors, observations, shapes, barlines, moti
             points[key][f].add(offset+y+height-1)
             if full:
                 clean[key].add(f)
-            if key in wanted:
+            if key in wanted and height > 2:
                 patch = _tap_profile(field, y, height, threshold)
                 if (patch is not None and field[y-2] < threshold and field[y+height+1] < threshold
                         and np.min(field[y+1:y+height-1]) >= max(threshold, 128)):
