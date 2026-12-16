@@ -8,7 +8,7 @@ from fractions import Fraction
 import math
 
 SCHEMA_VERSION = 1
-STAGES = ("capture", "observation", "motion", "fusion", "decode", "timing", "export")
+STAGES = ("observation", "motion", "fusion", "decode", "timing", "export")
 
 
 def finite_number(value) -> bool:

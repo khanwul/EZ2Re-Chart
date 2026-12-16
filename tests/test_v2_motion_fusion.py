@@ -10,7 +10,7 @@ import numpy as np
 from ez2rc.v2.config import AlgorithmConfig, MotionConfig, FusionConfig, ConfigError, load_algorithm
 from ez2rc.v2.motion import estimate, timeline, STATUS, cache_key as motion_key, open_motion
 from ez2rc.v2.fusion import accumulate, cache_key as fusion_key, open_fusion
-from ez2rc.v2.observation import cache_keys
+from ez2rc.v2.observation import cache_key
 from ez2rc.v2.storage import CacheError, digest, file_hash, write_json
 from ez2rc.v2.runner import execute
 from v2_motion_fixtures import observations, evidence_arrays
@@ -140,7 +140,7 @@ class MotionFusionTest(unittest.TestCase):
             path,_=fixture(root)
             from ez2rc.v2.config import load_song, load_profile
             song=load_song(path); profile=load_profile(song.profile); algo=AlgorithmConfig()
-            self.assertEqual(cache_keys(song,profile,algo,'hash'),cache_keys(song,profile,replace(algo,motion=MotionConfig(min_similarity=.8),fusion=FusionConfig(unknown_weight=.3)),'hash'))
+            self.assertEqual(cache_key(song,profile,algo,'hash'),cache_key(song,profile,replace(algo,motion=MotionConfig(min_similarity=.8),fusion=FusionConfig(unknown_weight=.3)),'hash'))
             obs=observations(root,[0,8,16]); motion,_=estimate(obs,algo.motion,root)
             self.assertNotEqual(motion_key(obs,algo.motion),motion_key(obs,MotionConfig(min_similarity=.8)))
             self.assertNotEqual(fusion_key(obs,motion,algo.fusion),fusion_key(obs,motion,FusionConfig(unknown_weight=.3)))

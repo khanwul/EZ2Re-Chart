@@ -24,6 +24,8 @@ def check_video(path, resolution, fps=None):
                 raise ValueError(f'video resolution must be {resolution[0]}x{resolution[1]} for this profile')
             if fps is not None and (stream.average_rate is None or abs(float(stream.average_rate)-fps) > .01):
                 raise ValueError(f'this profile requires {fps:g} FPS; received {stream.average_rate}')
+            if stream.duration and stream.time_base:
+                return float(stream.duration * stream.time_base * 1000)
     except av.FFmpegError as exc:
         raise ValueError(f'cannot inspect video: {exc}') from exc
 

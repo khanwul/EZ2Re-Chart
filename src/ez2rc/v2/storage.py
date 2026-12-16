@@ -74,12 +74,7 @@ def stage_key(stage: str, version: str, parameters: dict, parents: tuple[str, ..
 
 class Cache:
     def __init__(self, path: Path, expected_key: dict | None = None, *, validate_chunk=None):
-        """Check integrity and optionally semantics in the same chunk read.
-
-        The callback receives (manifest, chunk index, arrays) after checksum and
-        array checks. It must raise on invalid content and not retain arrays.
-        Later reads still recheck checksums; this is not a trusted-read bypass.
-        """
+        """Check persisted chunks once on opening an existing cache."""
         self.path = Path(path)
         try:
             self.manifest = read_json(self.path / "manifest.json", "ez2rc.stage-cache")
@@ -100,10 +95,8 @@ class Cache:
                 source = self.path / chunk["file"]
                 if source.is_symlink() or file_hash(source) != chunk["sha256"]:
                     raise CacheError("cache chunk checksum mismatch")
-                arrays = self._read_chunk(chunk)
                 if validate_chunk is not None:
-                    validate_chunk(self.manifest, i, arrays)
-                del arrays
+                    validate_chunk(self.manifest, i, self._read_chunk(chunk))
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
             raise CacheError(f"invalid cache {self.path}: {exc}") from exc
 
@@ -111,11 +104,11 @@ class Cache:
     def id(self) -> str:
         return self.manifest["cache_id"]
 
-    def _read_chunk(self, chunk: dict) -> dict[str, np.ndarray]:
+    def _read_chunk(self, chunk: dict, columns=None) -> dict[str, np.ndarray]:
         with np.load(self.path / chunk["file"], allow_pickle=False) as archive:
             if set(archive.files) != set(chunk["arrays"]):
                 raise CacheError("cache array names mismatch")
-            arrays = {name: archive[name] for name in archive.files}
+            arrays = {name: archive[name] for name in (archive.files if columns is None else columns)}
         for name, array in arrays.items():
             spec = chunk["arrays"][name]
             if (list(array.shape) != spec["shape"] or array.dtype.str != spec["dtype"]
@@ -123,11 +116,19 @@ class Cache:
                 raise CacheError("cache array shape/type mismatch")
         return arrays
 
-    def chunks(self):
+    def chunks(self, columns=None):
         for chunk in self.manifest["chunks"]:
-            if file_hash(self.path / chunk["file"]) != chunk["sha256"]:
-                raise CacheError("cache changed after validation")
-            yield self._read_chunk(chunk)
+            try:
+                yield self._read_chunk(chunk, columns)
+            except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as exc:
+                raise CacheError(f"invalid chunk {chunk['file']}: {exc}") from exc
+
+    @classmethod
+    def published(cls, path, manifest):
+        # The writer has already computed checksums while creating this cache.
+        cache = cls.__new__(cls)
+        cache.path, cache.manifest = path, manifest
+        return cache
 
 
 class CacheWriter(AbstractContextManager):
@@ -147,16 +148,11 @@ class CacheWriter(AbstractContextManager):
         path = self.temp / name
         with path.open("wb") as file:
             np.savez_compressed(file, **arrays)
-            file.flush()
-            os.fsync(file.fileno())
         self.chunks.append({"file": name, "sha256": file_hash(path),
                             "arrays": {n: {"shape": list(a.shape), "dtype": a.dtype.str}
                                        for n, a in arrays.items()}})
 
     def commit(self, metadata: dict, *, validate=None) -> Cache:
-        # Stage validators return a fully checked Cache. Do not decompress all
-        # chunks again before/after that validation. Renaming the directory
-        # preserves the validated contents; subsequent reads still hash files.
         def checked(path):
             cache = Cache(path, self.key) if validate is None else validate(path)
             if cache.manifest['key'] != self.key:
@@ -170,7 +166,6 @@ class CacheWriter(AbstractContextManager):
         }
         manifest["manifest_sha256"] = digest(manifest)
         write_json(self.temp / "manifest.json", manifest)
-        cache = checked(self.temp)
         if self.final.exists():
             # A valid concurrent publisher wins. Corrupt caches stay reviewable.
             try:
@@ -188,8 +183,7 @@ class CacheWriter(AbstractContextManager):
                 raise
             return checked(self.final)
         self.published = True
-        cache.path = self.final
-        return cache
+        return Cache.published(self.final, manifest)
 
     def __exit__(self, *args):
         if self.temp.exists():

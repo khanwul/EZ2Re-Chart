@@ -38,7 +38,7 @@ def _read_tracks(observations, requests, endpoints, shapes, error):
     for chunk in observations.chunks():
         frame_ids = chunk['frame_id']
         local = {int(f): j for j, f in enumerate(frame_ids)}
-        lights.update(zip(local, map(float, chunk['beat_brightness'])))
+        lights.update(zip(local, map(float, chunk['beat_bgr'][:, 1] if 'beat_bgr' in chunk else chunk['beat_brightness'])))
         times.update(zip(local, map(float, chunk['timestamp_ms'])))
         for j, (f, lane, seed) in enumerate(chunk['candidate_index']):
             lane = int(lane)

@@ -11,7 +11,7 @@ import numpy as np
 
 from ez2rc.v2.capture import CaptureError, TimestampClock, VideoReader
 from ez2rc.v2.config import ConfigError, load_algorithm, load_profile, load_song
-from ez2rc.v2.observation import cache_keys, collect, observe_frame, open_observations
+from ez2rc.v2.observation import cache_key, collect, observe_frame, open_observations
 from ez2rc.v2.runner import execute
 from ez2rc.v2.storage import Cache, CacheError, CacheWriter, digest, file_hash, stage_key, write_json
 from v2_fixtures import fixture
@@ -109,12 +109,12 @@ class V2CaptureCacheTest(unittest.TestCase):
     def test_cache_integrity_interruption_and_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            key = stage_key("capture", "test", {"x": 1})
+            key = stage_key("observation", "test", {"x": 1})
             with self.assertRaises(RuntimeError):
                 with CacheWriter(root, key) as writer:
                     writer.append(frame_id=np.arange(3))
                     raise RuntimeError("interrupt")
-            self.assertFalse((root / "capture" / digest(key)).exists())
+            self.assertFalse((root / "observation" / digest(key)).exists())
             with CacheWriter(root, key) as writer:
                 writer.append(frame_id=np.arange(3))
                 cache = writer.commit({"n": 3})
@@ -134,7 +134,7 @@ class V2CaptureCacheTest(unittest.TestCase):
             path, _ = fixture(root, weak=True)
             song = load_song(path)
             profile, algo = load_profile(song.profile), load_algorithm(song.algorithm)
-            capture, cache, reused = collect(song, profile, algo, root / "cache")
+            cache, reused = collect(song, profile, algo, root / "cache")
             self.assertFalse(reused)
             cache = open_observations(cache.path)
             chunks = list(cache.chunks())
@@ -145,10 +145,10 @@ class V2CaptureCacheTest(unittest.TestCase):
             self.assertEqual(chunks[1]["repeat_candidate_group"].tolist(), [2, 2])
             self.assertEqual(cache.manifest["metadata"]["position_error_px"], None)
             with patch("ez2rc.v2.observation.VideoReader", side_effect=AssertionError("should reuse")):
-                _, again, reused = collect(song, profile, algo, root / "cache")
+                again, reused = collect(song, profile, algo, root / "cache")
             self.assertTrue(reused)
             self.assertEqual(again.manifest, cache.manifest)
-            _, fresh, _ = collect(song, profile, algo, root / "fresh")
+            fresh, _ = collect(song, profile, algo, root / "fresh")
             self.assertEqual(fresh.manifest, cache.manifest)
 
     def test_relevant_changes_invalidate_only_the_affected_stage(self):
@@ -157,39 +157,35 @@ class V2CaptureCacheTest(unittest.TestCase):
             path, _ = fixture(root)
             song = load_song(path)
             profile, algo = load_profile(song.profile), load_algorithm(song.algorithm)
-            before = cache_keys(song, profile, algo, "video-hash")
-            self.assertEqual(before, cache_keys(replace(song, bpm="200", title="Renamed"), profile, algo, "video-hash"))
-            changed = cache_keys(song, profile, replace(algo, edge_threshold=20), "video-hash")
-            self.assertEqual(before[0], changed[0])
-            self.assertNotEqual(before[1], changed[1])
-            changed = cache_keys(replace(song, start_ms=10), profile, algo, "video-hash")
-            self.assertNotEqual(before[0], changed[0])
-            self.assertNotEqual(before[1], changed[1])
-            changed = cache_keys(song, profile, algo, "changed-content")
-            self.assertNotEqual(before[0], changed[0])
-            self.assertNotEqual(before[1], changed[1])
+            before = cache_key(song, profile, algo, "video-hash")
+            self.assertEqual(before, cache_key(replace(song, bpm="200", title="Renamed"), profile, algo, "video-hash"))
+            changed = cache_key(song, profile, replace(algo, edge_threshold=20), "video-hash")
+            self.assertNotEqual(before, changed)
+            changed = cache_key(replace(song, start_ms=10), profile, algo, "video-hash")
+            self.assertNotEqual(before, changed)
+            changed = cache_key(song, profile, algo, "changed-content")
+            self.assertNotEqual(before, changed)
 
-    def test_changed_template_invalidates_observations_but_not_capture(self):
+    def test_changed_template_invalidates_observations(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path, _ = fixture(root)
             song = load_song(path)
             profile, algo = load_profile(song.profile), load_algorithm(song.algorithm)
-            before = cache_keys(song, profile, algo, "video")
+            before = cache_key(song, profile, algo, "video")
             import cv2
             image = cv2.imread(str(root / "note.png"))
             image[0, 0, 0] ^= 1
             cv2.imwrite(str(root / "note.png"), image)
-            after = cache_keys(song, load_profile(song.profile), algo, "video")
-            self.assertEqual(before[0], after[0])
-            self.assertNotEqual(before[1], after[1])
+            after = cache_key(song, load_profile(song.profile), algo, "video")
+            self.assertNotEqual(before, after)
 
     def test_manifest_damage_and_false_timestamp_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path, _ = fixture(root)
             song = load_song(path)
-            _, observations, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root / "cache")
+            observations, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root / "cache")
             manifest = observations.path / "manifest.json"
             data = json.loads(manifest.read_text())
             data["metadata"]["frame_count"] = 999
@@ -214,7 +210,7 @@ class V2CaptureCacheTest(unittest.TestCase):
             root = Path(tmp)
             path, _ = fixture(root, translated=(4, 3))
             song = load_song(path)
-            _, obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root / "cache")
+            obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root / "cache")
             self.assertEqual(obs.manifest["metadata"]["alignment_offset_px"], [4, 3])
             first = next(obs.chunks())
             first_scores = first["scores"][first["candidate_index"][:, 0] == 0, 0]

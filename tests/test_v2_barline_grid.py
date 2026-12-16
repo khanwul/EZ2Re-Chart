@@ -45,15 +45,11 @@ class BarlineGridTest(unittest.TestCase):
         frames = clock['frame_id']
         times = np.array([float(F(int(f) * 32, 3)) for f in frames])
         chunk['timestamp_ms'] = clock['timestamp_ms'] = times
-        capture = SimpleNamespace(id='capture', manifest={'metadata': {
-            'first_pts': 17, 'first_time_base': [1, 3000]}},
-            chunks=lambda: iter([{'frame_id': frames, 'pts': frames*32 + 17,
-                                  'time_base': np.tile([1, 3000], (len(frames), 1)),
-                                  'fps_fallback': np.zeros(len(frames), dtype=bool),
-                                  'timestamp_ms': times}]))
-        obs.manifest['key']['parents'] = [capture.id]
+        obs.manifest['metadata']['capture'] = {'first_pts': 17, 'first_time_base': [1, 3000]}
+        chunk.update(pts=frames*32 + 17, time_base=np.tile([1, 3000], (len(frames), 1)),
+                     fps_fallback=np.zeros(len(frames), dtype=bool))
         with patch('ez2rc.v2.barline_grid.timeline', return_value=clock):
-            grid = infer_barline_grid(obs, mov, '117.1875', capture=capture)
+            grid = infer_barline_grid(obs, mov, '117.1875')
         # 48 frame steps between the end of the first crossing and the start
         # of the next are exactly 512 ms, one beat at the supplied tempo.
         self.assertEqual(grid['barline_beats'][:2], [[0, 1], [1, 1]])

@@ -9,7 +9,7 @@ import numpy as np
 from ez2rc.v2 import decode
 from ez2rc.v2.config import DecodeConfig,load_song,load_profile,load_algorithm
 from ez2rc.v2.decode import BodyEvidence,endpoint_footprints,shared_body_footprints,union_ranges
-from ez2rc.v2.observation import cache_keys,template_shapes
+from ez2rc.v2.observation import cache_key,template_shapes
 from ez2rc.v2.storage import CacheError,CacheWriter,canonical
 from ez2rc.v2.runner import execute
 from v2_fixtures import fixture
@@ -144,17 +144,17 @@ class TemplateGeometryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);song,_=fixture(root)
             song=load_song(song);profile=load_profile(song.profile);algo=load_algorithm(None)
-            before=cache_keys(song,profile,algo,'video')
-            self.assertEqual(template_shapes(before[1]['parameters'])[0]['tap'],[7,16])
+            before=cache_key(song,profile,algo,'video')
+            self.assertEqual(template_shapes(before['parameters'])[0]['tap'],[7,16])
             profile.lanes[0].templates['tap']=profile.lanes[0].templates['tap'][:-1]
-            after=cache_keys(song,profile,algo,'video')
-            self.assertNotEqual(before[1],after[1]);self.assertEqual(before[0],after[0])
+            after=cache_key(song,profile,algo,'video')
+            self.assertNotEqual(before,after)
             self.assertIsNone(template_shapes({'profile':profile.snapshot}))
             for value in ([],[{}],{'tap':[7,16]}):
-                bad=deepcopy(before[1]['parameters']);bad['template_shapes']=value
+                bad=deepcopy(before['parameters']);bad['template_shapes']=value
                 with self.assertRaises(CacheError):template_shapes(bad)
             for size in ([0,16],[True,16],[7.5,16],[1000,16],[7,1000]):
-                bad=deepcopy(before[1]['parameters']);bad['template_shapes'][0]['tap']=size
+                bad=deepcopy(before['parameters']);bad['template_shapes'][0]['tap']=size
                 with self.assertRaises(CacheError):template_shapes(bad)
 
     def test_extract_and_asset_free_reconstruct_use_identical_geometry(self):

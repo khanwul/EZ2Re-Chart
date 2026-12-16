@@ -10,7 +10,7 @@ import numpy as np
 from ez2rc.v2.config import AlgorithmConfig, FusionConfig, MotionConfig, load_algorithm, load_profile, load_song
 from ez2rc.v2.fusion import visibility
 from ez2rc.v2.motion import landmarks
-from ez2rc.v2.observation import cache_keys, collect, observe_frame, open_observations
+from ez2rc.v2.observation import cache_key, collect, observe_frame, open_observations
 from ez2rc.v2.storage import CacheError
 from v2_decode_fixtures import scene, selected
 from v2_fixtures import fixture, top_edge_scene
@@ -154,7 +154,7 @@ class TopContinuationTest(unittest.TestCase):
                 'schema_version = 1', 'schema_version = 1\nexpected_fps = 60', 1))
             song = load_song(path)
             messages = []
-            _, observations, reused = collect(song, load_profile(song.profile),
+            observations, reused = collect(song, load_profile(song.profile),
                 load_algorithm(song.algorithm), root / 'cache', progress=messages.append)
             self.assertFalse(reused)
             times = np.concatenate([c['timestamp_ms'] for c in observations.chunks()])
@@ -165,23 +165,21 @@ class TopContinuationTest(unittest.TestCase):
             self.assertAlmostEqual(cadence['max_interval_ms'], 50)
             self.assertTrue(any(m.startswith('Warning:') for m in messages))
 
-    def test_observation_version_invalidates_old_flags_without_changing_capture(self):
+    def test_observation_version_invalidates_old_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path, _ = fixture(root)
             song = load_song(path)
             profile, algorithm = load_profile(song.profile), load_algorithm(song.algorithm)
-            current_keys = cache_keys(song, profile, algorithm, 'video-hash')
+            current_keys = cache_key(song, profile, algorithm, 'video-hash')
             with patch('ez2rc.v2.observation.VERSION', 'visual-observations-2'):
-                old_keys = cache_keys(song, profile, algorithm, 'video-hash')
-                capture, old, _ = collect(song, profile, algorithm, root / 'cache')
-            self.assertEqual(current_keys[0], old_keys[0])
-            self.assertNotEqual(current_keys[1], old_keys[1])
+                old_keys = cache_key(song, profile, algorithm, 'video-hash')
+                old, _ = collect(song, profile, algorithm, root / 'cache')
+            self.assertNotEqual(current_keys, old_keys)
             with self.assertRaisesRegex(CacheError, 'unsupported observation'):
                 open_observations(old.path)
-            new_capture, new, reused = collect(song, profile, algorithm, root / 'cache')
+            new, reused = collect(song, profile, algorithm, root / 'cache')
             self.assertFalse(reused)
-            self.assertEqual(capture.manifest, new_capture.manifest)
             self.assertNotEqual(new.id, old.id)
             self.assertTrue(old.path.exists())
-            self.assertEqual(current_keys, cache_keys(replace(song, bpm='200'), profile, algorithm, 'video-hash'))
+            self.assertEqual(current_keys, cache_key(replace(song, bpm='200'), profile, algorithm, 'video-hash'))

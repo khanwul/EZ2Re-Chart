@@ -33,7 +33,7 @@ def top_edge_scene(*, endpoint=False, top=0, offset=(0, 0), body_end=45, frame_i
     profile = SimpleNamespace(lanes=[lane], effect_top=top + 65,
                               beat_roi=(0, 95, 5, 100), lane_count=1)
     stamp = Stamp(frame_id, 1000 + frame_id * 17, Fraction(1, 1000), frame_id * 17.,
-                  'container_pts', None)
+                  'container_pts')
     return Frame(stamp, image), profile
 
 

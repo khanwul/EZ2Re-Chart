@@ -47,12 +47,12 @@ class ProgressTest(unittest.TestCase):
             self.assertEqual('\r' in stream.getvalue(), terminal)
             self.assertTrue(stream.getvalue().endswith('\n'))
 
-    def test_pipeline_progress_preserves_results_and_cache_keys(self):
+    def test_pipeline_progress_preserves_results_and_cache_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = load_song(fixture(root)[0])
             algo = AlgorithmConfig()
-            _, obs, _ = collect(song, load_profile(song.profile), algo, root/'obs')
+            obs, _ = collect(song, load_profile(song.profile), algo, root/'obs')
             messages = []
             results = []
             for name, report in [('silent', None), ('visible', messages.append)]:

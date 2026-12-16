@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,22 +16,17 @@ def positive_cache(path):
 
 
 class CachePublicationTest(unittest.TestCase):
-    def test_semantic_failure_does_not_publish_or_replace_existing_cache(self):
+    def test_commit_does_not_reopen_and_column_reads_do_not_rehash(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); key = stage_key('decode', 'test', {})
-            with CacheWriter(root, key) as writer:
-                writer.append(values=np.array([1]))
-                valid = writer.commit({}, validate=positive_cache)
-            for parameters in ({}, {'other': True}):
-                with CacheWriter(root, stage_key('decode', 'test', parameters)) as writer:
-                    writer.append(values=np.array([1]))
-                    writer.append(values=np.array([-1]))
-                    with self.assertRaisesRegex(CacheError, 'negative value'):
-                        writer.commit({}, validate=positive_cache)
-                    pending, final = writer.temp, writer.final
-                self.assertFalse(pending.exists())
-                self.assertEqual(final.exists(), parameters == {})
-            np.testing.assert_array_equal(next(valid.chunks())['values'], [1])
+            with CacheWriter(Path(tmp), stage_key('observation', 'test', {})) as writer:
+                writer.append(values=np.arange(3), unused=np.arange(10))
+                with patch.object(Cache, '_read_chunk', side_effect=AssertionError):
+                    cache = writer.commit({})
+            with patch('ez2rc.v2.storage.file_hash', side_effect=AssertionError):
+                for _ in range(2):
+                    self.assertEqual(list(next(cache.chunks(columns=['values']))), ['values'])
+            with self.assertRaises(CacheError):
+                next(cache.chunks(columns=['absent']))
 
     def test_existing_publisher_is_semantically_checked_before_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -44,18 +44,15 @@ def _unbranched_rows(track):
     return [row for row in track['observations'] if not row.get('association_conflict')]
 
 
-def _capture_times(capture):
-    """Preserve closed crossing bounds at exact container timestamps."""
-    meta = capture.manifest['metadata']
-    origin = (meta['first_pts'] * Fraction(*meta['first_time_base'])
-              if meta['first_pts'] is not None else None)
-    times = {}
-    for chunk in capture.chunks():
-        for frame, pts, base, fallback, ms in zip(
-                *(chunk[k] for k in ('frame_id', 'pts', 'time_base', 'fps_fallback', 'timestamp_ms'))):
-            times[int(frame)] = (exact_ms(float(ms)) if fallback else
-                                 (int(pts) * Fraction(*map(int, base)) - origin) * 1000)
-    return times
+def record_times(times, chunk, meta):
+    """Keep exact PTS at closed beat boundaries, including nonzero origins."""
+    origin = meta['first_pts']
+    if origin is not None:
+        origin *= Fraction(*meta['first_time_base'])
+    for frame, pts, base, fallback, ms in zip(
+            *(chunk[k] for k in ('frame_id', 'pts', 'time_base', 'fps_fallback', 'timestamp_ms'))):
+        times[int(frame)] = (exact_ms(float(ms)) if fallback else
+                             (int(pts) * Fraction(*map(int, base)) - origin) * 1000)
 
 
 def _crossing_band(rows, center, times_by_frame):
@@ -142,7 +139,7 @@ def _measure_layout(markers, positions):
              'numbering_basis': 'observed_crossings'}], gaps, unplaced, []
 
 
-def infer_barline_grid(observations, movement, bpm, *, capture=None):
+def infer_barline_grid(observations, movement, bpm):
     result = {'format': 'ez2rc.barline-grid', 'schema_version': 1, 'algorithm_version': VERSION,
               'observation_cache_id': observations.id, 'motion_cache_id': movement.id,
               'bpm': bpm, 'barline_beats': [], 'uncertain_measure_spans': [],
@@ -155,8 +152,7 @@ def infer_barline_grid(observations, movement, bpm, *, capture=None):
     motion_parameters = movement.manifest['key']['parameters']
     clock = timeline(movement)
     frame_ids = clock['frame_id']
-    times_by_frame = (_capture_times(capture) if capture is not None else
-                      {int(f): exact_ms(float(t)) for f, t in zip(frame_ids, clock['timestamp_ms'])})
+    times_by_frame = {}
     top, bottom = profile['lanes'][0]['roi'][1],int(profile['effect_top'])
     center, width = (top+bottom)/2,parameters['barline_max_thickness']
     previous, previous_frame, first_detection = [],None,None
@@ -165,8 +161,13 @@ def infer_barline_grid(observations, movement, bpm, *, capture=None):
     supported = (STATUS['observed'], STATUS['repeated'])
     for chunk in observations.chunks():
         stop = offset + len(chunk['frame_id'])
-        if 'beat_brightness' in chunk:
-            lights.update(zip(map(int, chunk['frame_id']), map(float, chunk['beat_brightness'])))
+        if 'pts' in chunk:
+            record_times(times_by_frame, chunk, observations.manifest['metadata']['capture'])
+        else:
+            times_by_frame.update((int(f), exact_ms(float(t))) for f, t in zip(chunk['frame_id'], chunk['timestamp_ms']))
+        green = chunk['beat_bgr'][:, 1] if 'beat_bgr' in chunk else chunk.get('beat_brightness')
+        if green is not None:
+            lights.update(zip(map(int, chunk['frame_id']), map(float, green)))
         if not np.array_equal(chunk['frame_id'], frame_ids[offset:stop]):
             raise ValueError('barline frame coverage differs from motion')
         if not np.array_equal(chunk['timestamp_ms'], clock['timestamp_ms'][offset:stop]):

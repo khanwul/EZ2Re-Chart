@@ -16,7 +16,7 @@ from fractions import Fraction
 import numpy as np
 
 from ez2rc.v2.config import ConfigError, load_song, load_profile, load_algorithm
-from ez2rc.v2.observation import cache_keys, collect, open_observations
+from ez2rc.v2.observation import cache_key, collect, open_observations
 from ez2rc.v2.runner import execute
 from ez2rc.v2.storage import CacheError, CacheWriter
 from ez2rc.v2.window import analysis_scope, song_window, window_settings
@@ -133,19 +133,19 @@ class ObservationWindowPipelineTest(unittest.TestCase):
             root = Path(tmp); path, _ = fixture(root)
             song = replace(load_song(path), start_ms=30., end_ms=101., context_before_ms=30., context_after_ms=40.)
             profile, algo = load_profile(song.profile), load_algorithm(song.algorithm)
-            capture, obs, reused = collect(song, profile, algo, root/'cache')
+            obs, reused = collect(song, profile, algo, root/'cache')
             self.assertFalse(reused)
             ids = [int(f) for c in obs.chunks() for f in c['frame_id']]
             self.assertEqual(ids, list(range(6)))
             self.assertEqual(obs.manifest['metadata']['requested_frame_count'], 3)
             self.assertEqual(obs.manifest['metadata']['auxiliary_frame_count'], 3)
-            self.assertEqual(capture.manifest['key']['parameters']['start_ms'], 30.)
-            self.assertEqual(capture.manifest['key']['parameters']['end_ms'], 101.)
+            self.assertEqual(obs.manifest['key']['parameters']['start_ms'], 30.)
+            self.assertEqual(obs.manifest['key']['parameters']['end_ms'], 101.)
             with patch('ez2rc.v2.observation.VideoReader', side_effect=AssertionError('reuse')):
-                self.assertTrue(collect(song, profile, algo, root/'cache')[2])
+                self.assertTrue(collect(song, profile, algo, root/'cache')[1])
             different = replace(song, start_ms=20., context_before_ms=20.)
             self.assertEqual(song_window(song)['observation'], song_window(different)['observation'])
-            self.assertNotEqual(cache_keys(song, profile, algo, 'v'), cache_keys(different, profile, algo, 'v'))
+            self.assertNotEqual(cache_key(song, profile, algo, 'v'), cache_key(different, profile, algo, 'v'))
 
     def test_capture_rejects_empty_core_even_if_context_has_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,7 +161,7 @@ class ObservationWindowPipelineTest(unittest.TestCase):
             for value in (-1, True, float('nan'), float('inf')):
                 with self.subTest(value=value), self.assertRaises(ConfigError): replace(song, context_after_ms=value)
             song = replace(song, start_ms=30., end_ms=101., context_after_ms=40.)
-            _, obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
+            obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
             for change in ('window', 'count'):
                 meta = deepcopy(obs.manifest['metadata'])
                 if change == 'window': meta['analysis_window']['requested']['end_ms'] = 90.
@@ -243,9 +243,8 @@ class ObservationWindowPipelineTest(unittest.TestCase):
     def test_zero_context_retains_original_cache_keys_and_unbounded_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); path, _ = fixture(root); song = load_song(path)
-            keys = cache_keys(song, load_profile(song.profile), load_algorithm(song.algorithm), 'v')
-            self.assertNotIn('analysis_window', keys[0]['parameters'])
-            self.assertNotIn('analysis_window', keys[1]['parameters'])
+            keys = cache_key(song, load_profile(song.profile), load_algorithm(song.algorithm), 'v')
+            self.assertNotIn('analysis_window', keys['parameters'])
             self.assertIsNone(window_settings(0., None, 50., 50.)['observation']['end_ms'])
             self.assertEqual(window_settings(10., 20., 50., 0.)['observation']['start_ms'], 0.)
 

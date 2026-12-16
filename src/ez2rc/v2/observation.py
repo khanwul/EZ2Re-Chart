@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
 import time
 from pathlib import Path
 
-import av
 import cv2
 import numpy as np
 
-from .capture import VideoReader, VERSION as CAPTURE_VERSION, decoder_parameters, validate_timeline
+from .capture import VideoReader, decoder_parameters, validate_timeline
 from .config import AlgorithmConfig, Profile, SongConfig, read_position_calibration
 from .storage import Cache, CacheError, CacheWriter, canonical, digest, file_hash, stage_key
 
-VERSION = "visual-observations-5"
+VERSION = "visual-observations-6"
+SIDES_VERSION = "visual-observations-5"
 COLOR_VERSION = "visual-observations-4"
 GREEN_ONLY_VERSION = "visual-observations-3"
 KINDS = ("tap", "head", "tail")
@@ -121,13 +120,13 @@ def candidate_seeds(projection, edge, height, algo):
 
 
 def observe_frame(frame, profile, algo, offset):
-    projections, edges, indices, scores, positions, flags, barlines = [], [], [], [], [], [], []
+    projections, edges, indices, scores, positions, flags = [], [], [], [], [], []
     sides = []
-    signature = hashlib.sha256()
+    images = []
     dx, dy = offset
     for lane_id, lane in enumerate(profile.lanes):
         image = crop(frame.bgr, lane.roi, offset)
-        signature.update(image.tobytes())
+        images.append(image.tobytes())
         pixels = channel(image, lane.channel)
         sides.append(pixels[:, [0, -1]])
         gray = pixels.astype(np.float32)
@@ -173,13 +172,6 @@ def observe_frame(frame, profile, algo, offset):
             positions.append(xy)
             flags.append(candidate_flags)
     projections = np.asarray(projections)
-    common = np.median(projections, axis=0)
-    possible = ((common >= algo.barline_min_brightness) & (common <= algo.barline_max_brightness)
-                & ((projections >= algo.barline_min_brightness).sum(axis=0) >= max(1, profile.lane_count - 1)))
-    for start, end in runs(possible):
-        if end - start <= algo.barline_max_thickness:
-            barlines.append((frame.stamp.frame_id, profile.lanes[0].roi[1] + (start + end - 1) / 2,
-                             float(common[start:end].mean())))
     beat = crop(frame.bgr, profile.beat_roi, offset).mean(axis=(0, 1))
     return {
         "projection": projections.astype(np.float16),
@@ -189,21 +181,18 @@ def observe_frame(frame, profile, algo, offset):
         "scores": np.asarray(scores, dtype=np.float32).reshape(-1, 4),
         "positions": np.asarray(positions, dtype=np.float32).reshape(-1, 3, 2),
         "flags": np.asarray(flags, dtype=np.uint8).reshape(-1, 3),
-        "barlines": np.asarray(barlines, dtype=np.float64).reshape(-1, 3),
-        "beat_brightness": float(beat[1]),
         "beat_bgr": beat.astype(np.float32),
-        "signature": signature.digest(),
+        "signature": images,
     }
 
 
-def cache_keys(song, profile, algo, video_hash):
+def cache_key(song, profile, algo, video_hash):
     from .window import song_window, has_context
     window = song_window(song)
     scope = {'analysis_window': window} if has_context(window) else {}
-    capture = stage_key("capture", CAPTURE_VERSION, {
+    return stage_key("observation", VERSION, {
         "video_sha256": video_hash, "start_ms": song.start_ms, "end_ms": song.end_ms,
-        "timestamp_policy": algo.timestamp_policy, **decoder_parameters(), **scope})
-    observation = stage_key("observation", VERSION, {
+        "timestamp_policy": algo.timestamp_policy, **decoder_parameters(),
         "profile": profile.snapshot, "asset_sha256": profile.asset_hashes,
         "profile_sha256": profile.source_sha256,
         "template_shapes": [{kind: list(lane.templates[kind].shape[:2]) for kind in KINDS}
@@ -211,8 +200,7 @@ def cache_keys(song, profile, algo, video_hash):
         "cadence_policy": "preserve-pts-report-irregular-1",
         "algorithm": algo.observation_parameters(), "opencv_version": cv2.__version__,
         "numpy_version": np.__version__, **scope,
-    }, (digest(capture),))
-    return capture, observation
+    })
 
 
 def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Path, *, progress=None):
@@ -220,18 +208,17 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
     from .setup import check_video
     report = progress or (lambda message: None)
     report("Observation: checking video and cache")
-    check_video(song.video, profile.resolution, profile.snapshot.get('expected_fps'))
+    duration = check_video(song.video, profile.resolution, profile.snapshot.get('expected_fps'))
     window = song_window(song)
+    initial = song.video.stat()
     video_hash = file_hash(song.video)
-    capture_key, observation_key = cache_keys(song, profile, algo, video_hash)
-    capture_path = root / "capture" / digest(capture_key)
+    observation_key = cache_key(song, profile, algo, video_hash)
     observation_path = root / "observation" / digest(observation_key)
     try:
-        capture_cache = Cache(capture_path, capture_key)
         observations = open_observations(observation_path)
         if observations.manifest["key"] != observation_key:
             raise CacheError("observation key mismatch")
-        return capture_cache, observations, True
+        return observations, True
     except CacheError:
         pass
     report("Observation: aligning video")
@@ -240,13 +227,8 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
                          timestamp_policy=algo.timestamp_policy)
     # Duration is only a display estimate; decoding and validation retain PTS.
     end_ms = window['observation']['end_ms']
-    if progress is not None:
-        with av.open(str(song.video)) as container:
-            stream = container.streams.video[0]
-            if stream.duration is not None and stream.time_base is not None:
-                duration_ms = float(stream.duration * stream.time_base * 1000)
-                if duration_ms > 0:
-                    end_ms = min(end_ms, duration_ms) if end_ms is not None else duration_ms
+    if duration is not None and duration > 0:
+        end_ms = min(end_ms, duration) if end_ms is not None else duration
     from .progress import frame_progress
     start_ms = window['observation']['start_ms']
     buffer = []
@@ -256,7 +238,7 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
                "first_irregular_frame": None, "expected_fps": profile.snapshot.get("expected_fps")}
     last_report = time.monotonic()
     report(frame_progress(0, start_ms, start_ms, end_ms))
-    with CacheWriter(root, capture_key) as capture_writer, CacheWriter(root, observation_key) as writer:
+    with CacheWriter(root, observation_key) as writer:
         def flush():
             stamps = [stamp for stamp, _, _ in buffer]
             timeline = {
@@ -265,15 +247,12 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
                 "pts_valid": np.array([s.pts is not None for s in stamps], np.bool_),
                 "time_base": np.array([[s.time_base.numerator, s.time_base.denominator] for s in stamps], np.int64),
                 "timestamp_ms": np.array([s.timestamp_ms for s in stamps], np.float64),
-                "duration_ms": np.array([s.duration_ms if s.duration_ms is not None else -1 for s in stamps], np.float64),
                 "fps_fallback": np.array([s.source == "fps_fallback" for s in stamps], np.bool_),
             }
-            capture_writer.append(**timeline)
             arrays = {k: np.concatenate([o[k] for _, o, _ in buffer]) for k in (
-                "candidate_index", "scores", "positions", "flags", "barlines")}
+                "candidate_index", "scores", "positions", "flags")}
             arrays.update({k: np.stack([o[k] for _, o, _ in buffer]) for k in ("projection", "edge", "beat_bgr", "lane_sides")})
             arrays.update(timeline)
-            arrays["beat_brightness"] = np.array([o["beat_brightness"] for _, o, _ in buffer], np.float32)
             arrays["repeat_candidate_group"] = np.array([g for _, _, g in buffer], np.int64)
             writer.append(**arrays)
             buffer.clear()
@@ -299,7 +278,7 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
                 repeat_group = frame.stamp.frame_id
             else:
                 repeated += 1
-            previous_signature = observation["signature"]
+            previous_signature = observation.pop("signature")
             count += 1
             now = time.monotonic()
             if now - last_report >= 2:
@@ -317,14 +296,14 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
         report(frame_progress(count, previous_ms, start_ms, end_ms, complete=True))
         report(f"Observation: {count} frames processed; verifying and saving cache")
         # Detect external input mutation before publishing derived evidence.
-        if file_hash(song.video) != video_hash:
+        current = song.video.stat()
+        if (initial.st_ino, initial.st_size, initial.st_mtime_ns) != (current.st_ino, current.st_size, current.st_mtime_ns):
             raise ValueError("video changed during analysis")
         scope_metadata = ({'analysis_window': window, 'requested_frame_count': requested_count,
                            'auxiliary_frame_count': count - requested_count} if has_context(window) else {})
-        capture_cache = capture_writer.commit({**reader.metadata, **scope_metadata})
         metadata = {
             "video_sha256": video_hash, "capture": reader.metadata,
-            "capture_cache_id": capture_cache.id, "alignment_offset_px": list(offset),
+            "alignment_offset_px": list(offset),
             "profile": profile.snapshot, "profile_path": str(song.profile),
             "profile_sha256": profile.source_sha256, "asset_sha256": profile.asset_hashes,
             "frame_count": count, "candidate_count": candidate_count,
@@ -338,12 +317,11 @@ def collect(song: SongConfig, profile: Profile, algo: AlgorithmConfig, root: Pat
             "flag_bits": {"clipped": 1, "judgment_effect": 2, "occlusion_unknown": 4},
             "clipping_policy": "template touches viewport edge, or top-truncated seed search "
                                "matches an edgeless bright continuation through the following row",
-            "barline_columns": ["frame_id", "aligned_y_px", "brightness"],
-            "duration_missing_sentinel": -1, "time_unit": "ms since original first frame PTS",
+            "time_unit": "ms since original first frame PTS",
             **scope_metadata,
         }
         observations = writer.commit(metadata, validate=open_observations)
-    return capture_cache, observations, False
+    return observations, False
 
 
 def template_shapes(parameters):
@@ -372,9 +350,13 @@ def template_shapes(parameters):
 
 def _validate_observation_metadata(key, metadata):
     from .window import validate_window
-    if key["stage"] != "observation" or key["algorithm_version"] not in (VERSION, COLOR_VERSION, GREEN_ONLY_VERSION):
+    if key["stage"] != "observation" or key["algorithm_version"] not in (VERSION, SIDES_VERSION, COLOR_VERSION, GREEN_ONLY_VERSION):
         raise CacheError("unsupported observation algorithm version")
-    window = key['parameters'].get('analysis_window')
+    params = key['parameters']
+    if key['algorithm_version'] == VERSION and (key['parents'] or params['video_sha256'] != metadata['video_sha256']
+            or params['asset_sha256'] != metadata['asset_sha256']):
+        raise CacheError('observation input identity mismatch')
+    window = params.get('analysis_window')
     if window != metadata.get('analysis_window'):
         raise CacheError('observation window differs from cache key')
     if window is not None:
@@ -434,22 +416,21 @@ def _open_observations(path: Path) -> Cache:
             raise CacheError("invalid observation candidates")
         if (chunk["projection"].shape != (n, lane_count, height)
                 or chunk["edge"].shape != (n, lane_count, height)
-                or chunk["beat_brightness"].shape != (n,)
                 or chunk["repeat_candidate_group"].shape != (n,)
                 or np.any(chunk["repeat_candidate_group"] > ids)
                 or np.any(chunk["repeat_candidate_group"] < 0)
-                or any(not np.isfinite(chunk[name]).all() for name in ("projection", "edge", "beat_brightness", "barlines"))):
+                or any(not np.isfinite(chunk[name]).all() for name in ("projection", "edge"))):
             raise CacheError("invalid observation signals")
         if manifest["key"]["algorithm_version"] == GREEN_ONLY_VERSION:
-            if "beat_bgr" in chunk:
+            if "beat_bgr" in chunk or chunk["beat_brightness"].shape != (n,) or not np.isfinite(chunk["beat_brightness"]).all():
                 raise CacheError("unexpected beat color in legacy observations")
         else:
             color = chunk.get("beat_bgr")
             if (color is None or color.shape != (n, 3) or color.dtype != np.float32
                     or not np.all((0 <= color) & (color <= 255))
-                    or not np.array_equal(color[:, 1], chunk["beat_brightness"])):
+                    or "beat_brightness" in chunk and not np.array_equal(color[:, 1], chunk["beat_brightness"])):
                 raise CacheError("invalid beat color measurements")
-        if manifest["key"]["algorithm_version"] == VERSION:
+        if manifest["key"]["algorithm_version"] in (VERSION, SIDES_VERSION):
             sides = chunk.get("lane_sides")
             if sides is None or sides.shape != (n, lane_count, height, 2) or sides.dtype != np.uint8:
                 raise CacheError("invalid lane side measurements")

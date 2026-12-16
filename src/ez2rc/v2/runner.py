@@ -12,7 +12,7 @@ import time
 import uuid
 
 from . import __version__
-from .capture import CaptureError, VERSION as CAPTURE_VERSION, validate_timeline
+from .capture import VERSION as CAPTURE_VERSION, decoder_parameters
 from .config import load_algorithm, load_profile, load_song
 from .contracts import Metadata, STAGES
 from .observation import collect, open_observations
@@ -78,7 +78,7 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
             profile = load_profile(song.profile)
             run["input"]["asset_sha256"] = profile.asset_hashes
             active = "observation"
-            capture, observations, reused = collect(song, profile, algorithm, cache_root or output_root / ".cache", progress=report)
+            observations, reused = collect(song, profile, algorithm, cache_root or output_root / ".cache", progress=report)
         else:
             report("Loading observation cache")
             observations = open_observations(observation_cache)
@@ -97,29 +97,26 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
                     asset = (song.profile.parent / filename).resolve()
                     if asset.is_file() and file_hash(asset) != meta["asset_sha256"][f"lane{lane_id}.{kind}"]:
                         raise ValueError("template content changed; run extract again")
-            capture_id = meta["capture_cache_id"]
-            capture_path = observation_cache.resolve().parent.parent / "capture" / capture_id
-            # Run artifacts contain an adjacent capture manifest/cache too.
-            if not capture_path.exists():
-                capture_path = observation_cache.parent / "capture"
-            capture = Cache(capture_path)
-            if (capture.manifest["key"]["stage"] != "capture"
-                    or capture.manifest["key"]["algorithm_version"] != CAPTURE_VERSION):
-                raise ValueError("unsupported capture cache version")
-            for chunk in capture.chunks():
-                validate_timeline(chunk, capture.manifest["metadata"])
-            capture_parameters = capture.manifest["key"]["parameters"]
             window = song_window(song)
             declared_window = window if has_context(window) else None
-            if (capture.id != capture_id
-                    or observations.manifest["key"]["parents"] != [capture.id]
-                    or capture_parameters["start_ms"] != song.start_ms
-                    or capture_parameters["end_ms"] != song.end_ms
-                    or capture_parameters["timestamp_policy"] != algorithm.timestamp_policy
-                    or capture_parameters.get('analysis_window') != declared_window
-                    or params.get('analysis_window') != declared_window
-                    or capture.manifest['metadata'].get('analysis_window') != declared_window):
-                raise ValueError("capture lineage or analysis interval differs from the configuration")
+            expected = {'start_ms': song.start_ms, 'end_ms': song.end_ms,
+                        'timestamp_policy': algorithm.timestamp_policy, 'video_sha256': meta['video_sha256']}
+            if parent := meta.get('capture_cache_id'):
+                # Recover the original interval identity from the recorded decoder.
+                # Legacy observations already contain every frame's PTS.
+                original = meta['capture']
+                legacy = {**decoder_parameters(), 'version': original['decoder_version'],
+                          'libraries': original['libraries'], **expected}
+                if declared_window is not None:
+                    legacy['analysis_window'] = declared_window
+                key = {'stage': 'capture', 'algorithm_version': CAPTURE_VERSION,
+                       'parameters': legacy, 'parents': []}
+                if observations.manifest['key']['parents'] != [parent] or digest(key) != parent:
+                    raise ValueError('legacy observation interval differs from the configuration')
+            elif any(params.get(k) != v for k, v in expected.items()):
+                raise ValueError("analysis interval differs from the configuration")
+            if params.get('analysis_window') != declared_window:
+                raise ValueError("analysis interval differs from the configuration")
             reused = True
         report("Observation complete" + (" (cache reused)" if reused else ""))
         meta = observations.manifest["metadata"]
@@ -131,11 +128,10 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
                         "profile_sha256": meta["profile_sha256"]}
         if has_context(song_window(song)):
             run['input']['analysis_window'] = song_window(song)
-        run["cost"]["capture_observation_seconds"] = time.monotonic() - started
-        for stage, cache in (("capture", capture), ("observation", observations)):
-            run["stages"][stage] = {"status": "complete", "cache_id": cache.id, "reused": reused,
-                                     "algorithm_version": cache.manifest["key"]["algorithm_version"]}
-            attach_cache(cache, root / "artifacts" / ("observations" if stage == "observation" else stage))
+        run["cost"]["observation_seconds"] = time.monotonic() - started
+        run["stages"]["observation"] = {"status": "complete", "cache_id": observations.id, "reused": reused,
+                                        "algorithm_version": observations.manifest["key"]["algorithm_version"]}
+        attach_cache(observations, root / "artifacts/observations")
         motion = None
         for active in ("motion", "fusion", "decode"):
             report(f"{active}: processing")
@@ -167,7 +163,7 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
             write_json(root / scope_ref, scope)
             run['analysis_scope_ref'] = scope_ref
         report("timing: inferring barline grid")
-        barlines = infer_barline_grid(observations, motion, song.bpm, capture=capture)
+        barlines = infer_barline_grid(observations, motion, song.bpm)
         barline_ref = 'artifacts/barline-grid.json'
         write_json(root / barline_ref, barlines)
         profile = meta["profile"]
@@ -212,8 +208,6 @@ def execute(config_path: Path, *, output_root: Path = Path("out"),
         run["stages"]["export"] = {"status": "complete"}
         result = EXIT_COMPLETE if run["status"] == "complete" else EXIT_PARTIAL
     except (OSError, ValueError, RuntimeError) as exc:
-        if isinstance(exc, CaptureError):
-            active = "capture"
         run["status"] = "failed"
         run["failure"] = {"stage": active, "type": type(exc).__name__, "message": str(exc)}
         from .difference_constraints import ConstraintConflict

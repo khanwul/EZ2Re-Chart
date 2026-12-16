@@ -33,7 +33,7 @@ class LaneSideTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = load_song(fixture(root)[0])
-            _, current, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
+            current, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
             previous = dict(current.manifest['key'], algorithm_version=COLOR_VERSION)
             with CacheWriter(root/'cache', previous) as writer:
                 for chunk in current.chunks():
@@ -51,7 +51,7 @@ class LaneSideTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = load_song(fixture(root)[0])
-            _, current, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
+            current, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
             for case in ('missing', 'type', 'width', 'height', 'legacy'):
                 with self.subTest(case=case):
                     key = dict(current.manifest['key'])
@@ -70,4 +70,4 @@ class LaneSideTests(unittest.TestCase):
                                 chunk['lane_sides'] = sides[:, :, :-1, :]
                             writer.append(**chunk)
                         with self.assertRaisesRegex(CacheError, 'lane side'):
-                            writer.commit(current.manifest['metadata'], validate=open_observations)
+                            open_observations(writer.commit(current.manifest['metadata']).path)

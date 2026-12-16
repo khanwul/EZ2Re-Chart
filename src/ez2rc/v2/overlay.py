@@ -223,7 +223,7 @@ def _encode(source, destination, outlines, beat_grid, origins, capture, progress
             for frame in packet.decode():
                 if frame.is_corrupt:
                     raise ValueError(f'Source video frame {frame_count} is corrupt.')
-                stamp = clock.stamp(frame_count, frame.pts, frame.time_base, frame.duration)
+                stamp = clock.stamp(frame_count, frame.pts, frame.time_base)
                 if frame_count == 0:
                     first_pts = frame.pts if frame.pts is not None else (video.start_time or 0)
                 pts = frame.pts

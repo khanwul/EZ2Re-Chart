@@ -108,12 +108,12 @@ def _project_starts(observations, movement, lines, endpoints, candidates, data, 
             eid = candidate[side]
             if eid is None:
                 continue
-            result = data[eid]
+            result = candidate[side + '_projection'] = {}
             if endpoints[eid]['q_px'] is None:
                 result['reasons'] = ['missing_or_unlocalized_endpoint']
                 continue
             node = nodes.get(eid)
-            offset = read_ratio(result['offset_px'])
+            offset = read_ratio(data[eid]['offset_px'])
             domain = model.project(node, (offset, offset))
             if domain:
                 labels = [r[1] for r in model.constraints[node]]
@@ -225,10 +225,11 @@ def project_draft(observations, movement, decoded, barlines, *, analysis_scope=N
                 reasons.append(HOLD_REASON)
         for side in ('start', 'end'):
             raw = endpoint_data.get(candidate[side])
-            domain = raw.get('beat_range') if raw else None
+            point = candidate.get(side + '_projection', {})
+            domain = point.get('beat_range')
             values[side] = ratio((read_ratio(domain['lower'])+read_ratio(domain['upper']))/2) if domain else None
-            evidence[side] = ({**raw, 'beat_range': domain, 'estimate': values[side],
-                               'reasons': raw.get('reasons', ['no_selected_coordinate_solution'])} if raw else None)
+            evidence[side] = ({**raw, **point, 'beat_range': domain, 'estimate': values[side],
+                               'reasons': point.get('reasons', ['no_selected_coordinate_solution'])} if raw else None)
         if candidate['pixel_status'] != 'resolved':
             reasons.append('pixel_' + candidate['pixel_status'])
         if values['start'] is None:

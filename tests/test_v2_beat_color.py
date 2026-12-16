@@ -17,18 +17,18 @@ class BeatColorTest(unittest.TestCase):
         frame.bgr[98, 2] = (22, 63, 48)
         result = observe_frame(frame, profile, AlgorithmConfig(), (2, 3))
         np.testing.assert_allclose(result['beat_bgr'], [20+2/25, 81-18/25, 17+31/25])
-        self.assertAlmostEqual(result['beat_brightness'], 81-18/25)
+        self.assertNotIn('beat_brightness', result)
 
     def test_new_and_legacy_measurements_have_separate_cache_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = load_song(fixture(root)[0])
-            _, obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
+            obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
             key = dict(obs.manifest['key'], algorithm_version=GREEN_ONLY_VERSION)
             with CacheWriter(root/'cache', key) as writer:
                 for chunk in obs.chunks():
                     del chunk['lane_sides']
-                    np.testing.assert_array_equal(chunk.pop('beat_bgr')[:, 1], chunk['beat_brightness'])
+                    chunk['beat_brightness'] = chunk.pop('beat_bgr')[:, 1]
                     writer.append(**chunk)
                 old = writer.commit(obs.manifest['metadata'], validate=open_observations)
             self.assertNotEqual(old.id, obs.id)
@@ -38,7 +38,7 @@ class BeatColorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = load_song(fixture(root)[0])
-            _, obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
+            obs, _ = collect(song, load_profile(song.profile), load_algorithm(song.algorithm), root/'cache')
             for invalid in ('missing', 'shape', 'range', 'green', 'nan', 'legacy'):
                 with self.subTest(invalid=invalid):
                     key = dict(obs.manifest['key'])
@@ -54,12 +54,12 @@ class BeatColorTest(unittest.TestCase):
                             elif invalid == 'range':
                                 color[0, 0] = 256
                             elif invalid == 'green':
-                                color[0, 1] = (color[0, 1]+1) % 255
+                                chunk['beat_brightness'] = color[:, 1] + 1
                             elif invalid == 'nan':
                                 color[0, 2] = np.nan
                             writer.append(**chunk)
                         with self.assertRaisesRegex(CacheError, 'beat color'):
-                            writer.commit(obs.manifest['metadata'], validate=open_observations)
+                            open_observations(writer.commit(obs.manifest['metadata']).path)
 
 
 if __name__ == '__main__':

@@ -24,7 +24,6 @@ class Stamp:
     time_base: Fraction
     timestamp_ms: float
     source: str
-    duration_ms: float | None
 
 
 @dataclass
@@ -46,7 +45,7 @@ class TimestampClock:
         self.missing_origin = False
         self.fallback_count = 0
 
-    def stamp(self, index, pts, time_base, duration=None) -> Stamp:
+    def stamp(self, index, pts, time_base) -> Stamp:
         base = Fraction(time_base) if time_base is not None else Fraction(0)
         present = pts is not None and base > 0
         if index == 0:
@@ -66,8 +65,7 @@ class TimestampClock:
         if self.previous is not None and value < self.previous:
             raise CaptureError(f"nonmonotonic PTS at frame {index}")
         self.previous = value
-        return Stamp(index, pts, base, float(value * 1000), source,
-                     float(duration * base * 1000) if duration and base > 0 else None)
+        return Stamp(index, pts, base, float(value * 1000), source)
 
 
 class VideoReader:
@@ -101,7 +99,7 @@ class VideoReader:
                 for index, frame in enumerate(container.decode(stream)):
                     if frame.is_corrupt:
                         raise CaptureError(f"corrupt decoded frame {index}")
-                    stamp = clock.stamp(index, frame.pts, frame.time_base, frame.duration)
+                    stamp = clock.stamp(index, frame.pts, frame.time_base)
                     count += 1
                     if index == 0:
                         base = clock.first_time_base
@@ -132,7 +130,7 @@ def validate_timeline(chunk: dict, metadata: dict):
     """Validate raw PTS against derived milliseconds, including fallback flags."""
     ids = chunk["frame_id"]
     n = len(ids)
-    for key in ("pts", "pts_valid", "timestamp_ms", "duration_ms", "fps_fallback"):
+    for key in ("pts", "pts_valid", "timestamp_ms", "fps_fallback"):
         if chunk[key].shape != (n,):
             raise ValueError(f"invalid timeline shape: {key}")
     if (ids.dtype.kind not in "iu" or chunk["pts"].dtype.kind not in "iu"
@@ -140,20 +138,25 @@ def validate_timeline(chunk: dict, metadata: dict):
             or chunk["pts_valid"].dtype.kind != "b" or chunk["fps_fallback"].dtype.kind != "b"
             or chunk["time_base"].shape != (n, 2)
             or np.any(chunk["time_base"][:, 0] < 0) or np.any(chunk["time_base"][:, 1] <= 0)
-            or not np.isfinite(chunk["timestamp_ms"]).all()
-            or not np.isfinite(chunk["duration_ms"]).all()
-            or np.any((chunk["duration_ms"] < 0) & (chunk["duration_ms"] != -1))):
+            or not np.isfinite(chunk["timestamp_ms"]).all()):
         raise ValueError("invalid capture timeline values")
+    valid = ~chunk["fps_fallback"]
+    if not valid.all() and metadata["timestamp_policy"] != "fps_fallback":
+        raise ValueError("undeclared FPS fallback")
+    if not valid.any():
+        return
     original = metadata["first_pts"]
-    origin = original * Fraction(*metadata["first_time_base"]) if original is not None else None
-    for i in range(n):
-        if chunk["fps_fallback"][i]:
-            if metadata["timestamp_policy"] != "fps_fallback":
-                raise ValueError("undeclared FPS fallback")
-        else:
-            if origin is None or not chunk["pts_valid"][i] or chunk["time_base"][i, 0] <= 0:
-                raise ValueError("PTS source is missing its origin or time base")
-            base = Fraction(*map(int, chunk["time_base"][i]))
-            expected = float((int(chunk["pts"][i]) * base - origin) * 1000)
-            if abs(expected - chunk["timestamp_ms"][i]) > 1e-6:
-                raise ValueError("derived milliseconds disagree with original PTS")
+    base = chunk["time_base"][valid]
+    if original is None or not chunk["pts_valid"][valid].all() or np.any(base[:, 0] <= 0):
+        raise ValueError("PTS source is missing its origin or time base")
+    origin = Fraction(*metadata["first_time_base"])
+    # Subtract PTS before scaling for the usual constant time base. Retain
+    # exact arithmetic for streams that change their time base.
+    pts = chunk["pts"][valid]
+    if np.all(base == [origin.numerator, origin.denominator]):
+        expected = (pts - original) * float(origin * 1000)
+    else:
+        expected = [float((int(p) * Fraction(*map(int, b)) - original * origin) * 1000)
+                    for p, b in zip(pts, base)]
+    if not np.allclose(expected, chunk["timestamp_ms"][valid], atol=1e-6, rtol=0):
+        raise ValueError("derived milliseconds disagree with original PTS")
