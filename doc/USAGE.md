@@ -27,27 +27,15 @@ Crop taps and hold heads flush with the bottom edge of the note. Crop hold tails
 
 Follow the three commands in the [quick start](../README.md#quick-start). `init` creates a new project directory containing `song.toml`, the profile, and copies of the templates. The video stays at its original path. To label the result, add `--title "My Song" --difficulty HD` to `init`.
 
-The first identified barline marks beat zero. The draft reads measure lengths from the recording, so meter changes need no extra setting. If the motion path breaks, the draft compares the line with the numbered lines on both sides. When their crossing times disagree, the draft can use the heights of all three lines at visible flashes of the beat indicator. The measurements must support a single beat position.
-
-During a chord across all lanes, a thin strip of a measure line may still show below the notes. The draft checks its brightness across the lanes against unobstructed lines in the same recording and uses the beat indicator to locate the crossing.
-
-When holds cover every lane, the line may still be visible at the seams between them. The draft learns the contrast at each seam from other numbered lines that are partially visible. It needs one continuous sweep across all seams, with the same beat position supported by the surrounding lines and the recorded frame times. Run `extract` to capture lane edges for this check. Older observation caches remain usable with `reconstruct`.
-
-A long gap alone cannot establish a missing line. Check the measure numbers marked `?` after an uncertain gap.
+The first identified barline marks beat zero. The draft reads measure lengths from the recording, so meter changes need no extra setting.
 
 `extract` prints the result directory. Keep its hidden `.ez2rc/` folder when moving the draft. To hide per-stage progress on stderr, use `--no-progress`.
 
-A tap can also be checked through a chain of overlapping tap tracks that reaches a numbered line. The draft uses visible edges along the path and requires one start at a common scroll scale.
-
-If a group of taps has no clear path to a numbered line, the draft can compare the colors of the beat indicator with earlier and later numbered lines. The visible tap spacing and both halves of each track must support a single joint placement. Before filling missing starts for a group, the draft also checks the motion of the taps and the two surrounding lines against the recording timestamps. The result must also hold when the tap frames are spaced evenly at the rate measured between those lines. If the checks disagree or either still allows both placements, the draft keeps the group open. To use the color check on a recording with an older observation cache, run `extract` again. You can still run `reconstruct` with that cache.
-
-When two holds share an end, the draft can rule out a weak response inside a continuous body. It checks where the disputed edge should move alongside visible edges in other lanes. If any competing edge remains plausible, the whole choice stays open. The original candidates and the measurements for a rejected choice remain in the selected hold's evidence in `draft.json`.
-
 ## Review the draft
 
-Open `chart.png` in the result directory. Read each column **from bottom to top**, then move right. Short bars are taps, and vertical strips are holds. Read the start beat at the bottom edge of either shape and the end of a hold at its top edge. Brighter grid lines mark measures. Columns continue through the last observed measure line, including rests after the final note.
+Open `chart.png` in the result directory. Read each column **from bottom to top**, then move right. Short bars are taps, and vertical strips are holds. Read the start beat at the bottom edge of either shape and the end of a hold at its top edge. Brighter grid lines mark measures. A `?` in place of a measure number means the count is uncertain.
 
-For the commands below, run this from the repository root, replacing the path with the directory printed by `extract`.
+From the repository root, set `RUN` to the directory printed by `extract`. Inside the result directory, you can omit `--run "$RUN"` from review and editing commands.
 
 ```bash
 RUN="path/to/result"
@@ -67,25 +55,20 @@ For an individual note, A keeps the current choice and X removes the note. A `?`
 
 Run `uv run ez2rc overlay --run "$RUN"` and play `overlay.mp4` slowly. The pink outlines show where the draft places notes. Check unnumbered passages too, since a missed note can leave no review item. If the recording moved, pass its new path with `--video`.
 
-Use `--run` with the printed result directory, or run these commands inside it and omit `--run`. Use `open` to find note IDs and `open --alternatives` for competing candidates. CLI lane numbers start at 1.
+Use `open` to find note IDs for `edit` or `delete`. Use `open --alternatives` to find candidate IDs for `adopt`. The CLI numbers lanes from 1 and redraws the chart after each edit. This example adds a missed tap at beat 8 in lane 2.
 
 ```bash
-uv run ez2rc open --run "$RUN" --unresolved
 uv run ez2rc add --run "$RUN" --lane 2 --type tap --start 8 --confirm
-uv run ez2rc edit --run "$RUN" --id "$ID" --start '8 + 1/4' --confirm
-uv run ez2rc frame --run "$RUN" --id "$ID" --output witness.png
 ```
 
-Use `delete --id "$ID"` to remove a note and `adopt --id "$CANDIDATE"` to add an alternative. Each edit saves the current draft and redraws the chart. Use `frame --time 12.5 --output check.png` to see a frame at a recording time in seconds.
-
-You can also edit the `notes` list in `$RUN/.ez2rc/draft.json` directly. Keep IDs unique, use zero-based lanes in JSON and write beats as reduced pairs such as `[33, 4]`. A tap has a null end. A hold must end after its start. Use `null` for unknown beats and mark incomplete notes `unresolved`. Leave `automatic` and `history` intact. They preserve the initial result and CLI edits. Direct edits leave the CLI revision unchanged. Run `uv run ez2rc chart --run "$RUN"` to redraw the picture. Older drafts are upgraded on the next CLI edit.
+For direct edits, change only `notes` in `$RUN/.ez2rc/draft.json`. JSON lanes start at 0. Keep IDs unique and write beats as reduced fractions such as `[33, 4]` for `8 + 1/4`. Set `end_beat` to `null` for taps. Use `null` for unknown beats and mark incomplete notes `unresolved`. Run `uv run ez2rc chart --run "$RUN"` to redraw the chart.
 
 To refresh the review photos after editing or reconstructing a run, use `uv run ez2rc photos --run "$RUN"` with the result directory you want to review.
 
 ## Rerun after a change
 
 - Run **`extract`** again if the video, templates, profile, or analysis interval changes. Set `start_ms` and `end_ms` under `[input]` in `song.toml` to analyze part of the video. The end time is exclusive.
-- Use **`reconstruct`** with observation versions 3 through 6 if you change only the BPM or downstream analysis settings. Set `RUN` to the previous result directory.
+- Use **`reconstruct`** if you change only the BPM or downstream analysis settings. Set `RUN` to the previous result directory.
 
 ```bash
 uv run ez2rc reconstruct my-song/song.toml \

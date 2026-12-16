@@ -11,6 +11,7 @@ flowchart TD
     motion --> decode
     decode -->|Selections and alternatives| draft["Editable draft (draft.json)"]
     obs --> lines["Number observed measure lines from beat zero"]
+    motion --> lines
     lines --> draft
     draft --> review["Chart image, photos and overlay"]
 ```
@@ -35,7 +36,7 @@ $$
 
 *Figure 1. In this illustrative example, a head starts 72 pixels above the judgment line with zero endpoint offset. Each frame adds 12 pixels of scroll and closes the gap by 12 pixels, so every sighting lands at $q = 72$.*
 
-In one scan of the observations, the decoder keeps each endpoint's source ID and distributes row brightness between neighboring pixel bins. Repeated displays have a bounded contribution. The decoder distinguishes a dark gap inside a possible hold from a gap with no usable evidence. [Evidence accumulation](../src/ez2rc/v2/decode.py)
+The decoder keeps each endpoint's source ID and distributes row brightness between neighboring pixel bins. It limits the weight of repeated frames and distinguishes a dark gap inside a possible hold from a gap with no usable evidence. [Evidence accumulation](../src/ez2rc/v2/decode.py)
 
 ## 3. Selecting taps and holds
 
@@ -52,20 +53,18 @@ Backtracking gives one minimum-cost interpretation. A reverse pass gives the bes
 
 ## 4. From pixels to musical beats
 
-The spatial method tracks thin horizontal lines shared by the lanes. In the video draft, the first identified line establishes beat zero. The extractor uses the supplied BPM and the times when later lines cross the same screen row to locate measure boundaries across meter changes. It flags ambiguous or possibly missing lines for review. [Measure-line tracking and numbering](../src/ez2rc/v2/barline_grid.py)
+The extractor tracks thin horizontal lines across lanes. The first identified measure line marks beat zero. The supplied BPM and the times when later lines cross the same screen row determine the measure boundaries across meter changes. The extractor flags ambiguous or possibly missing lines for review. [Measure-line tracking and numbering](../src/ez2rc/v2/barline_grid.py)
 
-Numbered lines act as anchors for a shared positive scale in pixels per beat. The solver constrains that scale and the distances from an endpoint to the anchors using the recorded positions and their bounds. An endpoint can then have a range of feasible beats. A uniquely placed start can constrain other starts through shared frames. The draft keeps optical estimates alongside grid candidates and requires a positive hold duration. [Spatial constraints](../src/ez2rc/v2/spatial_constraints.py) · [Grid refinement](../src/ez2rc/v2/draft_start_grid.py)
-
-The timing stage loads each observation chunk once. Line tracking, tap and hold checks, and source-frame selection share these measurements. A recovered line can fill a visible gap but cannot serve as independent evidence for another recovery. Joint tap assignments share a scale interval. When two placements differ by one common shift, the reviewer can choose between them as a group.
+The spacing between numbered lines constrains the scale in pixels per beat. The solver uses that scale and each endpoint's distance from the lines to find its range of possible beats. The draft assigns a tap or hold start when only one grid position fits. It estimates a hold end from the midpoint of its measured range. [Spatial constraints](../src/ez2rc/v2/spatial_constraints.py) · [Grid refinement](../src/ez2rc/v2/draft_start_grid.py)
 
 ## 5. Outputs, review, and limitations
 
-The editable `.ez2rc/draft.json` retains selected candidates, alternatives, and source frames for review. The draft assigns a tap or hold start when the evidence supports a single grid position. It estimates a hold end from the midpoint of its measured range. To trace a pictured note, follow its `evidence.event_id` from the draft into `.ez2rc/artifacts/events.json`. [Draft projection](../src/ez2rc/v2/draft_projection.py)
+The editable `.ez2rc/draft.json` retains selected candidates, alternatives, and source frames for review. To trace a pictured note, follow its `evidence.event_id` from the draft into `.ez2rc/artifacts/events.json`. [Draft projection](../src/ez2rc/v2/draft_projection.py)
 
 The bundled profile's tap, head, and tail timing offsets remain unverified. A head may be visible in several frames while its release falls outside the recording altogether. The source photos let a reviewer inspect which shapes were actually visible, and the overlay lets them compare draft positions with the moving notes. Edits update the draft while preserving the original automatic decision for inspection. [Bundled profile](../src/ez2rc/v2/resources/ez2on_5k_1080p_speed8.toml) · [Reviewing a v2 draft](USAGE.md#review-the-draft)
 
 ## 6. Reproducing an inference
 
-A run records its configuration and stage cache IDs in `.ez2rc/run.json`. With the saved observations, including their frame timestamps, `reconstruct` can repeat the inference without decoding the recording again. For example, changing only the decoder's ambiguity margin permits a comparison using the same observations and motion estimates. A change to the templates or analysis interval requires fresh observations. [Run orchestration](../src/ez2rc/v2/runner.py) · [Cache identity and validation](../src/ez2rc/v2/storage.py)
+A run records its configuration and stage cache IDs in `.ez2rc/run.json`. The `reconstruct` command reuses saved observations without decoding the recording again. Changing the templates or analysis interval requires fresh observations. [Run orchestration](../src/ez2rc/v2/runner.py) · [Cache identity and validation](../src/ez2rc/v2/storage.py)
 
 The regression tests check individual steps on generated inputs. The lane-decoder test enumerates all compatible selections in small candidate sets and compares their costs with the dynamic program. Timing tests check that missing measure lines preserve gaps in the count. These checks concern the behavior of the algorithms on those inputs. [Decoder tests](../tests/test_v2_decode.py) · [Measure-line tests](../tests/test_v2_barline_grid.py)
