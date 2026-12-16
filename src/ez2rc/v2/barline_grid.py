@@ -16,7 +16,7 @@ from .motion import STATUS, timeline
 from .reference import phase_candidates
 
 VERSION = 'first-barline-grid-3'
-OBSERVED_METER_VERSION = 'observed-barline-beats-6'
+OBSERVED_METER_VERSION = 'observed-barline-beats-7'
 
 
 def reconcile_cycles(hypotheses, marker_ids, measure):
@@ -358,9 +358,12 @@ def infer_barline_grid(observations, movement, bpm, measure_beats, *, observed_m
                 result['line_spacing']['status'] = 'crossing_order_conflict'
         if hypotheses and gaps:
             assignments = hypotheses[0]['assignments']
+            crossings = result.get('line_spacing', {}).get('crossings', {})
+            pulse_scales = [crossings[r['marker_id']]['indicator_pulse']['scale_px_per_beat']
+                            for r in assignments if r.get('basis') == 'indicator_pulse']
             additions = covered_crossings(observations, movement, clock, result['tracks'], markers,
                                           independent_assignments(hypotheses[0]), assignments,
-                                          gaps, period, times_by_frame, lights)
+                                          gaps, period, times_by_frame, lights, pulse_scales)
             if additions:
                 positions = {a['marker_id']: read_ratio(a['beat']) for a in assignments}
                 basis = {a['marker_id']: a['basis'] for a in assignments if 'basis' in a}

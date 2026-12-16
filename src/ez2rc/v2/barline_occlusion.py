@@ -110,7 +110,7 @@ def _sample(observations, tracks, labels, spans, top, bottom, params):
 
 
 def covered_crossings(observations, movement, clock, tracks, markers, independent, assignments,
-                      gaps, period, times, lights):
+                      gaps, period, times, lights, pulse_scales):
     """Search only empty spans bounded by two independently numbered crossings."""
     profile = observations.manifest['metadata']['profile']
     params = observations.manifest['key']['parameters']['algorithm']
@@ -164,5 +164,8 @@ def covered_crossings(observations, movement, clock, tracks, markers, independen
     _, joint = spatial_crossings(tracks + additions, assignments + proposed, [], steps, scroll)
     if joint['status'] != 'conditional':
         return []
+    # A disconnected line may constrain scale at its indicator reset even
+    # when it supplies no bound through the motion graph.
+    fits.extend(tuple(map(read_ratio, interval)) for interval in pulse_scales)
     fits.append(tuple(map(read_ratio, joint['scale_px_per_beat'])))
     return additions if max(lo for lo, _ in fits) <= min(hi for _, hi in fits) else []
